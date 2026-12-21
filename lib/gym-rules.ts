@@ -259,6 +259,10 @@ export const ROLE_META: Record<
     canManageTeam: boolean;
     canViewTeam: boolean;
     canManageBranchesCms: boolean;
+    canManagePlans: boolean;
+    canDeleteBranches: boolean;
+    canOnboardStaff: boolean;
+    canActivateStaff: boolean;
     canViewReports: boolean;
     canManageTenants: boolean;
     isBranchLocked: boolean;
@@ -295,6 +299,10 @@ export const ROLE_META: Record<
     canManageTeam: true,
     canViewTeam: true,
     canManageBranchesCms: true,
+    canManagePlans: true,
+    canDeleteBranches: true,
+    canOnboardStaff: true,
+    canActivateStaff: true,
     canViewReports: true,
     canManageTenants: true,
     isBranchLocked: false,
@@ -329,6 +337,10 @@ export const ROLE_META: Record<
     canManageTeam: true,
     canViewTeam: true,
     canManageBranchesCms: true,
+    canManagePlans: true,
+    canDeleteBranches: true,
+    canOnboardStaff: true,
+    canActivateStaff: true,
     canViewReports: true,
     canManageTenants: false,
     isBranchLocked: false,
@@ -362,6 +374,10 @@ export const ROLE_META: Record<
     canManageTeam: false,
     canViewTeam: true,
     canManageBranchesCms: false,
+    canManagePlans: false,
+    canDeleteBranches: false,
+    canOnboardStaff: true,
+    canActivateStaff: true,
     canViewReports: true,
     canManageTenants: false,
     isBranchLocked: true,
@@ -369,7 +385,7 @@ export const ROLE_META: Record<
   front_desk: {
     label: 'Front Desk',
     shortLabel: 'Front Desk',
-    allowedSections: ['overview', 'checkin', 'members', 'billing', 'pt', 'consultations'],
+    allowedSections: ['overview', 'checkin', 'members', 'billing', 'pt', 'consultations', 'team'],
     mobilePrimaryTabs: ['overview', 'checkin', 'members', 'billing'],
     canOverrideCheckIn: true,
     canApproveHighRefund: false,
@@ -385,6 +401,10 @@ export const ROLE_META: Record<
     canManageTeam: false,
     canViewTeam: false,
     canManageBranchesCms: false,
+    canManagePlans: false,
+    canDeleteBranches: false,
+    canOnboardStaff: true,
+    canActivateStaff: false,
     canViewReports: false,
     canManageTenants: false,
     isBranchLocked: true,
@@ -408,6 +428,10 @@ export const ROLE_META: Record<
     canManageTeam: false,
     canViewTeam: false,
     canManageBranchesCms: false,
+    canManagePlans: false,
+    canDeleteBranches: false,
+    canOnboardStaff: false,
+    canActivateStaff: false,
     canViewReports: false,
     canManageTenants: false,
     isBranchLocked: true,
@@ -431,6 +455,10 @@ export const ROLE_META: Record<
     canManageTeam: false,
     canViewTeam: false,
     canManageBranchesCms: false,
+    canManagePlans: false,
+    canDeleteBranches: false,
+    canOnboardStaff: false,
+    canActivateStaff: false,
     canViewReports: false,
     canManageTenants: false,
     isBranchLocked: true,
@@ -454,6 +482,10 @@ export const ROLE_META: Record<
     canManageTeam: false,
     canViewTeam: false,
     canManageBranchesCms: false,
+    canManagePlans: false,
+    canDeleteBranches: false,
+    canOnboardStaff: false,
+    canActivateStaff: false,
     canViewReports: false,
     canManageTenants: false,
     isBranchLocked: true,
@@ -474,8 +506,14 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
     'schedule_pt_session',
     'update_pt_status',
     'create_branch',
+    'delete_branch',
+    'create_plan',
+    'toggle_plan_status',
+    'delete_plan',
     'update_website_cms',
     'update_user_role',
+    'onboard_trainer',
+    'set_trainer_active',
     'create_tenant',
     'toggle_tenant_status',
     'save_assessment_draft',
@@ -493,8 +531,14 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
     'schedule_pt_session',
     'update_pt_status',
     'create_branch',
+    'delete_branch',
+    'create_plan',
+    'toggle_plan_status',
+    'delete_plan',
     'update_website_cms',
     'update_user_role',
+    'onboard_trainer',
+    'set_trainer_active',
     'save_assessment_draft',
     'submit_assessment',
     'review_parq_assessment',
@@ -509,6 +553,8 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
     'record_payment',
     'schedule_pt_session',
     'update_pt_status',
+    'onboard_trainer',
+    'set_trainer_active',
     'save_assessment_draft',
     'submit_assessment',
     'review_parq_assessment',
@@ -523,6 +569,7 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
     'record_payment',
     'schedule_pt_session',
     'update_pt_status',
+    'onboard_trainer',
   ]),
   trainer: new Set([
     'check_in',
@@ -578,6 +625,112 @@ export function canAssignTargetRole(
   if (actorRole !== 'gym_owner') return false;
   if (existingRole === 'super_admin' || targetRole === 'super_admin') return false;
   return true;
+}
+
+export function resolveStaffOnboardingDecision(params: {
+  actorRole: UserRole;
+  actorBranchId: number | null;
+  requestedBranchId: number;
+  requestedActive?: boolean;
+}): {
+  ok: boolean;
+  branchId: number;
+  isActive: boolean;
+  canSetCommission: boolean;
+  error?: string;
+} {
+  const meta = ROLE_META[params.actorRole];
+  if (!meta.canOnboardStaff) {
+    return {
+      ok: false,
+      branchId: params.requestedBranchId,
+      isActive: false,
+      canSetCommission: false,
+      error: 'Forbidden: Your role cannot onboard trainers or consultants.',
+    };
+  }
+
+  const effectiveBranchId =
+    meta.isBranchLocked && params.actorBranchId ? params.actorBranchId : params.requestedBranchId;
+
+  if (
+    meta.isBranchLocked &&
+    params.actorBranchId &&
+    params.requestedBranchId &&
+    params.requestedBranchId !== params.actorBranchId
+  ) {
+    return {
+      ok: false,
+      branchId: effectiveBranchId,
+      isActive: false,
+      canSetCommission: false,
+      error: 'Forbidden: You can only onboard staff for your assigned branch.',
+    };
+  }
+
+  if (!meta.canActivateStaff) {
+    // Front Desk applications ALWAYS start as Pending Activation (isActive = false)
+    return {
+      ok: true,
+      branchId: effectiveBranchId,
+      isActive: false,
+      canSetCommission: false,
+    };
+  }
+
+  return {
+    ok: true,
+    branchId: effectiveBranchId,
+    isActive: params.requestedActive ?? true,
+    canSetCommission: meta.canViewCommission,
+  };
+}
+
+export function evaluateBranchDeletion(params: {
+  actorRole: UserRole;
+  totalBranchesInTenant: number;
+  linkedMembersCount: number;
+  linkedTrainersCount: number;
+  linkedUsersCount: number;
+  linkedInvoicesCount: number;
+  linkedAttendanceCount: number;
+  linkedPtSessionsCount: number;
+  linkedLeadsCount: number;
+  linkedPurchasesCount: number;
+  linkedAssessmentsCount: number;
+}): { ok: boolean; error?: string } {
+  if (!ROLE_META[params.actorRole].canDeleteBranches) {
+    return {
+      ok: false,
+      error: 'Forbidden: Only Admin or Super Admin can delete branches.',
+    };
+  }
+  if (params.totalBranchesInTenant <= 1) {
+    return {
+      ok: false,
+      error: 'Cannot delete the last remaining branch for this gym.',
+    };
+  }
+
+  const blockers: string[] = [];
+  if (params.linkedMembersCount > 0) blockers.push(`${params.linkedMembersCount} member(s)`);
+  if (params.linkedTrainersCount > 0) blockers.push(`${params.linkedTrainersCount} trainer/consultant record(s)`);
+  if (params.linkedUsersCount > 0) blockers.push(`${params.linkedUsersCount} staff account(s)`);
+  if (params.linkedInvoicesCount > 0) blockers.push(`${params.linkedInvoicesCount} invoice(s)`);
+  if (params.linkedAttendanceCount > 0) blockers.push(`${params.linkedAttendanceCount} attendance log(s)`);
+  if (params.linkedPtSessionsCount > 0) blockers.push(`${params.linkedPtSessionsCount} PT session(s)`);
+  if (params.linkedPurchasesCount > 0) blockers.push(`${params.linkedPurchasesCount} PT package purchase(s)`);
+  if (params.linkedLeadsCount > 0) blockers.push(`${params.linkedLeadsCount} lead(s)`);
+  if (params.linkedAssessmentsCount > 0) blockers.push(`${params.linkedAssessmentsCount} assessment(s)`);
+
+  if (blockers.length > 0) {
+    return {
+      ok: false,
+      error: `Cannot delete branch while linked to ${blockers.join(', ')}. Reassign or remove them first.`,
+    };
+  }
+
+  return { ok: true };
 }
 
 export function toIstDateKey(isoTimestamp: string): string {

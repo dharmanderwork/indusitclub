@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { and, count, desc, eq, isNull } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   assessments,
@@ -33,11 +33,13 @@ import {
   calculateMembershipEndDate,
   canAssignTargetRole,
   deductPtSession,
+  evaluateBranchDeletion,
   evaluateCheckInEligibility,
   evaluateCrossBranchCheckIn,
   formatInvoiceNumber,
   hasBookingConflict,
   isBranchOwnershipAllowed,
+  resolveStaffOnboardingDecision,
   ROLE_META,
 } from '../../lib/gym-rules';
 import {
@@ -574,9 +576,19 @@ export async function getWorkspaceBundle(
     }
 
     const canSeeCommission = !roleMeta || roleMeta.canViewCommission;
+    let relevantTrainers = tenantTrainers;
+    if (role === 'member') {
+      relevantTrainers = tenantTrainers.filter((t) => t.isActive);
+    } else if (role === 'trainer' || role === 'consultant') {
+      relevantTrainers = tenantTrainers.filter(
+        (t) => t.isActive && (!assignedBranchId || t.branchId === assignedBranchId),
+      );
+    } else if ((role === 'branch_manager' || role === 'front_desk') && assignedBranchId) {
+      relevantTrainers = tenantTrainers.filter((t) => t.branchId === assignedBranchId);
+    }
     const maskedTrainers = canSeeCommission
-      ? tenantTrainers
-      : tenantTrainers.map((t) => ({ ...t, commissionPct: 0 }));
+      ? relevantTrainers
+      : relevantTrainers.map((t) => ({ ...t, commissionPct: 0 }));
 
     return {
       tenants: canSwitchTenants ? allTenants : [targetTenant],
@@ -1008,6 +1020,12 @@ export async function executeWorkspaceMutation(
         if (!member || !trainer) {
           return { ok: false, error: 'Valid member and trainer/consultant are required.' };
         }
+        if (!trainer.isActive) {
+          return {
+            ok: false,
+            error: 'This trainer or consultant is pending activation and cannot accept bookings yet.',
+          };
+        }
         const effectiveBranchId = branchId || member.branchId;
         if (actorRole !== 'member' && !assertBranch(effectiveBranchId)) {
           return { ok: false, error: 'Forbidden: You can only schedule sessions in your assigned branch.' };
@@ -1132,6 +1150,360 @@ export async function executeWorkspaceMutation(
           capacity,
           status: 'Open',
         });
+        return { ok: true };
+      }
+
+      case 'delete_branch': {
+        if (!actorMeta.canDeleteBranches) {
+          return { ok: false, error: 'Forbidden: Only Admin or Super Admin can delete branches.' };
+        }
+        const branchId = Number(payload.branchId);
+        if (!Number.isFinite(branchId) || branchId <= 0) {
+          return { ok: false, error: 'Valid branch ID is required.' };
+        }
+        const [targetBranch] = await db
+          .select()
+          .from(branches)
+          .where(and(eq(branches.id, branchId), eq(branches.tenantId, tenantId)))
+          .limit(1);
+        if (!targetBranch) {
+          return { ok: false, error: 'Branch not found in this gym.' };
+        }
+
+        const [
+          [totalBranchesRow],
+          [membersRow],
+          [trainersRow],
+          [usersRow],
+          [invoicesRow],
+          [attendanceRow],
+          [ptSessionsRow],
+          [leadsRow],
+          [purchasesRow],
+          [assessmentsRow],
+        ] = await Promise.all([
+          db.select({ n: count() }).from(branches).where(eq(branches.tenantId, tenantId)),
+          db
+            .select({ n: count() })
+            .from(members)
+            .where(and(eq(members.tenantId, tenantId), eq(members.branchId, branchId))),
+          db
+            .select({ n: count() })
+            .from(trainers)
+            .where(and(eq(trainers.tenantId, tenantId), eq(trainers.branchId, branchId))),
+          db
+            .select({ n: count() })
+            .from(users)
+            .where(and(eq(users.tenantId, tenantId), eq(users.branchId, branchId))),
+          db
+            .select({ n: count() })
+            .from(invoices)
+            .where(and(eq(invoices.tenantId, tenantId), eq(invoices.branchId, branchId))),
+          db
+            .select({ n: count() })
+            .from(attendanceRecords)
+            .where(
+              and(
+                eq(attendanceRecords.tenantId, tenantId),
+                eq(attendanceRecords.branchId, branchId),
+              ),
+            ),
+          db
+            .select({ n: count() })
+            .from(ptSessions)
+            .where(and(eq(ptSessions.tenantId, tenantId), eq(ptSessions.branchId, branchId))),
+          db
+            .select({ n: count() })
+            .from(leads)
+            .where(and(eq(leads.tenantId, tenantId), eq(leads.branchId, branchId))),
+          db
+            .select({ n: count() })
+            .from(ptPurchases)
+            .where(and(eq(ptPurchases.tenantId, tenantId), eq(ptPurchases.branchId, branchId))),
+          db
+            .select({ n: count() })
+            .from(assessments)
+            .where(and(eq(assessments.tenantId, tenantId), eq(assessments.branchId, branchId))),
+        ]);
+
+        const decision = evaluateBranchDeletion({
+          actorRole,
+          totalBranchesInTenant: Number(totalBranchesRow?.n ?? 0),
+          linkedMembersCount: Number(membersRow?.n ?? 0),
+          linkedTrainersCount: Number(trainersRow?.n ?? 0),
+          linkedUsersCount: Number(usersRow?.n ?? 0),
+          linkedInvoicesCount: Number(invoicesRow?.n ?? 0),
+          linkedAttendanceCount: Number(attendanceRow?.n ?? 0),
+          linkedPtSessionsCount: Number(ptSessionsRow?.n ?? 0),
+          linkedLeadsCount: Number(leadsRow?.n ?? 0),
+          linkedPurchasesCount: Number(purchasesRow?.n ?? 0),
+          linkedAssessmentsCount: Number(assessmentsRow?.n ?? 0),
+        });
+        if (!decision.ok) {
+          return { ok: false, error: decision.error };
+        }
+
+        await db
+          .delete(branches)
+          .where(and(eq(branches.id, branchId), eq(branches.tenantId, tenantId)));
+
+        await db.insert(auditLogs).values({
+          tenantId,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'BRANCH_DELETED',
+          entityType: 'Branch',
+          entityId: targetBranch.code,
+          details: `Deleted branch ${targetBranch.name} (${targetBranch.code}).`,
+        });
+
+        return { ok: true };
+      }
+
+      case 'create_plan': {
+        if (!actorMeta.canManagePlans) {
+          return { ok: false, error: 'Forbidden: Only Admin or Super Admin can add membership plans.' };
+        }
+        const name = String(payload.name ?? '').trim();
+        const planType = String(payload.planType ?? 'Standard').trim() || 'Standard';
+        const durationDays = Math.max(1, Math.round(Number(payload.durationDays ?? 30)));
+        const priceInr = Math.max(0, Math.round(Number(payload.priceInr ?? 0)));
+        const joiningFeeInr = Math.max(0, Math.round(Number(payload.joiningFeeInr ?? 0)));
+        const taxRate = Math.min(28, Math.max(0, Math.round(Number(payload.taxRate ?? 18))));
+        const branchScope = String(payload.branchScope ?? 'All Branches').trim() || 'All Branches';
+        const accessRules =
+          String(payload.accessRules ?? 'Full floor access · 05:30–22:30').trim() ||
+          'Full floor access · 05:30–22:30';
+        const addons = String(payload.addons ?? '').trim();
+        const isActive = payload.isActive === undefined ? true : Boolean(payload.isActive);
+
+        if (!name || priceInr <= 0) {
+          return { ok: false, error: 'Plan name and a positive price (INR) are required.' };
+        }
+
+        const [created] = await db
+          .insert(membershipPlans)
+          .values({
+            tenantId,
+            name,
+            planType,
+            durationDays,
+            priceInr,
+            joiningFeeInr,
+            taxRate,
+            branchScope,
+            accessRules,
+            addons,
+            isActive,
+          })
+          .returning();
+
+        await db.insert(auditLogs).values({
+          tenantId,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'PLAN_CREATED',
+          entityType: 'MembershipPlan',
+          entityId: String(created.id),
+          details: `Created plan ${name} (${planType}, ${durationDays}d, INR ${priceInr}).`,
+        });
+
+        return { ok: true };
+      }
+
+      case 'toggle_plan_status': {
+        if (!actorMeta.canManagePlans) {
+          return { ok: false, error: 'Forbidden: Only Admin or Super Admin can update membership plans.' };
+        }
+        const planId = Number(payload.planId);
+        const isActive = Boolean(payload.isActive);
+        const [target] = await db
+          .select()
+          .from(membershipPlans)
+          .where(and(eq(membershipPlans.id, planId), eq(membershipPlans.tenantId, tenantId)))
+          .limit(1);
+        if (!target) return { ok: false, error: 'Membership plan not found.' };
+
+        await db
+          .update(membershipPlans)
+          .set({ isActive })
+          .where(and(eq(membershipPlans.id, planId), eq(membershipPlans.tenantId, tenantId)));
+
+        await db.insert(auditLogs).values({
+          tenantId,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: isActive ? 'PLAN_ACTIVATED' : 'PLAN_ARCHIVED',
+          entityType: 'MembershipPlan',
+          entityId: String(planId),
+          details: `${isActive ? 'Activated' : 'Archived'} plan ${target.name}.`,
+        });
+
+        return { ok: true };
+      }
+
+      case 'delete_plan': {
+        if (!actorMeta.canManagePlans) {
+          return { ok: false, error: 'Forbidden: Only Admin or Super Admin can delete membership plans.' };
+        }
+        const planId = Number(payload.planId);
+        const [target] = await db
+          .select()
+          .from(membershipPlans)
+          .where(and(eq(membershipPlans.id, planId), eq(membershipPlans.tenantId, tenantId)))
+          .limit(1);
+        if (!target) return { ok: false, error: 'Membership plan not found.' };
+
+        const [linkedMembersRow] = await db
+          .select({ n: count() })
+          .from(members)
+          .where(and(eq(members.tenantId, tenantId), eq(members.planId, planId)));
+        const linkedCount = Number(linkedMembersRow?.n ?? 0);
+        if (linkedCount > 0) {
+          return {
+            ok: false,
+            error: `Cannot delete "${target.name}" because ${linkedCount} member(s) are assigned to it. Archive it instead.`,
+          };
+        }
+
+        await db
+          .delete(membershipPlans)
+          .where(and(eq(membershipPlans.id, planId), eq(membershipPlans.tenantId, tenantId)));
+
+        await db.insert(auditLogs).values({
+          tenantId,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'PLAN_DELETED',
+          entityType: 'MembershipPlan',
+          entityId: String(planId),
+          details: `Deleted plan ${target.name}.`,
+        });
+
+        return { ok: true };
+      }
+
+      case 'onboard_trainer': {
+        const requestedBranchId = Number(payload.branchId);
+        const decision = resolveStaffOnboardingDecision({
+          actorRole,
+          actorBranchId,
+          requestedBranchId,
+          requestedActive:
+            payload.isActive === undefined ? true : Boolean(payload.isActive),
+        });
+        if (!decision.ok) {
+          return { ok: false, error: decision.error };
+        }
+
+        const fullName = String(payload.fullName ?? '').trim();
+        const roleTypeRaw = String(payload.roleType ?? 'Trainer').trim();
+        const roleType = roleTypeRaw === 'Consultant' ? 'Consultant' : 'Trainer';
+        const speciality = String(payload.speciality ?? '').trim();
+        const certifications = String(payload.certifications ?? '').trim();
+        const bio = String(payload.bio ?? '').trim();
+        const availability =
+          String(payload.availability ?? 'Mon–Sat · 06:00–11:00 & 17:00–21:00').trim() ||
+          'Mon–Sat · 06:00–11:00 & 17:00–21:00';
+        const consultationFeeInr = Math.max(0, Math.round(Number(payload.consultationFeeInr ?? 1200)));
+        const commissionPct = decision.canSetCommission
+          ? Math.min(80, Math.max(0, Math.round(Number(payload.commissionPct ?? 30))))
+          : 0;
+
+        if (!fullName || !speciality) {
+          return { ok: false, error: 'Full name and speciality are required.' };
+        }
+
+        const [targetBranch] = await db
+          .select({ id: branches.id, name: branches.name })
+          .from(branches)
+          .where(and(eq(branches.id, decision.branchId), eq(branches.tenantId, tenantId)))
+          .limit(1);
+        if (!targetBranch) {
+          return { ok: false, error: 'Selected branch does not belong to this gym.' };
+        }
+
+        const [created] = await db
+          .insert(trainers)
+          .values({
+            tenantId,
+            branchId: targetBranch.id,
+            fullName,
+            roleType,
+            speciality,
+            certifications: certifications || 'Certified Specialist',
+            bio:
+              bio ||
+              `${roleType} specializing in ${speciality} at ${targetBranch.name}.`,
+            availability,
+            consultationFeeInr,
+            commissionPct,
+            assignedMembersCount: 0,
+            sessionsDelivered: 0,
+            retentionPct: 100,
+            isActive: decision.isActive,
+          })
+          .returning();
+
+        await db.insert(auditLogs).values({
+          tenantId,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: decision.isActive ? 'TRAINER_ONBOARDED_ACTIVE' : 'TRAINER_ONBOARD_APPLIED',
+          entityType: roleType,
+          entityId: String(created.id),
+          details: decision.isActive
+            ? `Added & activated ${roleType} ${fullName} at ${targetBranch.name}.`
+            : `Submitted ${roleType} onboarding request for ${fullName} at ${targetBranch.name} (Pending Activation).`,
+        });
+
+        return {
+          ok: true,
+          warning: decision.isActive
+            ? ''
+            : 'Application submitted as Pending Activation. A Branch Manager or Admin must activate this profile before bookings open.',
+        };
+      }
+
+      case 'set_trainer_active': {
+        if (!actorMeta.canActivateStaff) {
+          return {
+            ok: false,
+            error: 'Forbidden: Only Branch Manager, Admin, or Super Admin can activate or deactivate trainers/consultants.',
+          };
+        }
+        const trainerId = Number(payload.trainerId);
+        const isActive = Boolean(payload.isActive);
+        const [target] = await db
+          .select()
+          .from(trainers)
+          .where(and(eq(trainers.id, trainerId), eq(trainers.tenantId, tenantId)))
+          .limit(1);
+        if (!target) {
+          return { ok: false, error: 'Trainer or consultant not found in this gym.' };
+        }
+        if (!assertBranch(target.branchId)) {
+          return {
+            ok: false,
+            error: 'Forbidden: You can only activate or deactivate staff in your assigned branch.',
+          };
+        }
+
+        await db
+          .update(trainers)
+          .set({ isActive })
+          .where(and(eq(trainers.id, trainerId), eq(trainers.tenantId, tenantId)));
+
+        await db.insert(auditLogs).values({
+          tenantId,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: isActive ? 'TRAINER_ACTIVATED' : 'TRAINER_DEACTIVATED',
+          entityType: target.roleType,
+          entityId: String(target.id),
+          details: `${isActive ? 'Activated' : 'Deactivated'} ${target.roleType} ${target.fullName}.`,
+        });
+
         return { ok: true };
       }
 

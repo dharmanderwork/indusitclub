@@ -8,6 +8,7 @@ import {
   canCancelWithNotice,
   canPerformAction,
   deductPtSession,
+  evaluateBranchDeletion,
   evaluateCheckInEligibility,
   evaluateCrossBranchCheckIn,
   formatInr,
@@ -17,6 +18,7 @@ import {
   isBranchOwnershipAllowed,
   isSectionAllowedForRole,
   resolveMemberByQrOrQuery,
+  resolveStaffOnboardingDecision,
   ROLE_META,
   scopeRecordsByTenantAndBranch,
   toIstDateKey,
@@ -271,5 +273,149 @@ test('role-based access flags, team management allowlist, and branch ownership c
     true,
   );
 });
+
+test('plan management, branch deletion guards, and trainer/consultant onboarding follow RBAC workflow', () => {
+  // Plans & branch delete are strictly Admin / Super Admin only
+  for (const r of ['super_admin', 'gym_owner'] as const) {
+    assert.equal(ROLE_META[r].canManagePlans, true);
+    assert.equal(ROLE_META[r].canDeleteBranches, true);
+    assert.equal(canPerformAction(r, 'create_plan'), true);
+    assert.equal(canPerformAction(r, 'toggle_plan_status'), true);
+    assert.equal(canPerformAction(r, 'delete_plan'), true);
+    assert.equal(canPerformAction(r, 'delete_branch'), true);
+  }
+  for (const r of ['branch_manager', 'front_desk', 'trainer', 'consultant', 'member'] as const) {
+    assert.equal(ROLE_META[r].canManagePlans, false);
+    assert.equal(ROLE_META[r].canDeleteBranches, false);
+    assert.equal(canPerformAction(r, 'create_plan'), false);
+    assert.equal(canPerformAction(r, 'delete_branch'), false);
+  }
+
+  // Front desk can apply to onboard staff in their own branch, always Pending Activation (isActive = false), no commission control
+  const deskApply = resolveStaffOnboardingDecision({
+    actorRole: 'front_desk',
+    actorBranchId: 10,
+    requestedBranchId: 10,
+    requestedActive: true, // malicious client attempt must be overridden
+  });
+  assert.equal(deskApply.ok, true);
+  assert.equal(deskApply.isActive, false);
+  assert.equal(deskApply.canSetCommission, false);
+  assert.equal(canPerformAction('front_desk', 'set_trainer_active'), false);
+  assert.equal(isSectionAllowedForRole('front_desk', 'team'), true);
+
+  // Front desk blocked from onboarding into another branch
+  const deskCrossBranch = resolveStaffOnboardingDecision({
+    actorRole: 'front_desk',
+    actorBranchId: 10,
+    requestedBranchId: 11,
+  });
+  assert.equal(deskCrossBranch.ok, false);
+
+  // Branch manager can onboard and activate within own branch only
+  const mgrOnboard = resolveStaffOnboardingDecision({
+    actorRole: 'branch_manager',
+    actorBranchId: 10,
+    requestedBranchId: 10,
+    requestedActive: true,
+  });
+  assert.equal(mgrOnboard.ok, true);
+  assert.equal(mgrOnboard.isActive, true);
+  assert.equal(mgrOnboard.canSetCommission, true);
+  assert.equal(canPerformAction('branch_manager', 'set_trainer_active'), true);
+
+  const mgrCrossBranch = resolveStaffOnboardingDecision({
+    actorRole: 'branch_manager',
+    actorBranchId: 10,
+    requestedBranchId: 11,
+  });
+  assert.equal(mgrCrossBranch.ok, false);
+
+  // Admin / Super Admin can onboard across any branch and activate immediately
+  const adminOnboard = resolveStaffOnboardingDecision({
+    actorRole: 'gym_owner',
+    actorBranchId: null,
+    requestedBranchId: 12,
+    requestedActive: true,
+  });
+  assert.equal(adminOnboard.ok, true);
+  assert.equal(adminOnboard.branchId, 12);
+  assert.equal(adminOnboard.isActive, true);
+
+  // Trainer, consultant, and member cannot onboard staff
+  for (const r of ['trainer', 'consultant', 'member'] as const) {
+    assert.equal(
+      resolveStaffOnboardingDecision({ actorRole: r, actorBranchId: 10, requestedBranchId: 10 }).ok,
+      false,
+    );
+  }
+
+  // Branch deletion guards
+  assert.equal(
+    evaluateBranchDeletion({
+      actorRole: 'branch_manager',
+      totalBranchesInTenant: 3,
+      linkedMembersCount: 0,
+      linkedTrainersCount: 0,
+      linkedUsersCount: 0,
+      linkedInvoicesCount: 0,
+      linkedAttendanceCount: 0,
+      linkedPtSessionsCount: 0,
+      linkedLeadsCount: 0,
+      linkedPurchasesCount: 0,
+      linkedAssessmentsCount: 0,
+    }).ok,
+    false,
+  );
+  assert.equal(
+    evaluateBranchDeletion({
+      actorRole: 'gym_owner',
+      totalBranchesInTenant: 1,
+      linkedMembersCount: 0,
+      linkedTrainersCount: 0,
+      linkedUsersCount: 0,
+      linkedInvoicesCount: 0,
+      linkedAttendanceCount: 0,
+      linkedPtSessionsCount: 0,
+      linkedLeadsCount: 0,
+      linkedPurchasesCount: 0,
+      linkedAssessmentsCount: 0,
+    }).ok,
+    false,
+  );
+  const blockedByMembers = evaluateBranchDeletion({
+    actorRole: 'super_admin',
+    totalBranchesInTenant: 2,
+    linkedMembersCount: 4,
+    linkedTrainersCount: 1,
+    linkedUsersCount: 0,
+    linkedInvoicesCount: 0,
+    linkedAttendanceCount: 0,
+    linkedPtSessionsCount: 0,
+    linkedLeadsCount: 0,
+    linkedPurchasesCount: 0,
+    linkedAssessmentsCount: 0,
+  });
+  assert.equal(blockedByMembers.ok, false);
+  assert.match(blockedByMembers.error ?? '', /4 member/);
+
+  assert.equal(
+    evaluateBranchDeletion({
+      actorRole: 'gym_owner',
+      totalBranchesInTenant: 2,
+      linkedMembersCount: 0,
+      linkedTrainersCount: 0,
+      linkedUsersCount: 0,
+      linkedInvoicesCount: 0,
+      linkedAttendanceCount: 0,
+      linkedPtSessionsCount: 0,
+      linkedLeadsCount: 0,
+      linkedPurchasesCount: 0,
+      linkedAssessmentsCount: 0,
+    }).ok,
+    true,
+  );
+});
+
 
 

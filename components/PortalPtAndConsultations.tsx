@@ -94,10 +94,11 @@ export function PortalPtAndConsultationsView({
   );
 
   const relevantStaff = useMemo(() => {
-    const byRole = trainers.filter((t) =>
+    const activeOnly = trainers.filter((t) => t.isActive);
+    const byRole = activeOnly.filter((t) =>
       isConsult ? t.roleType === 'Consultant' : t.roleType === 'Trainer',
     );
-    const pool = byRole.length > 0 ? byRole : trainers;
+    const pool = byRole.length > 0 ? byRole : activeOnly;
     if (!isMemberView) return pool;
     const branchScoped = pool.filter((t) => allowedBranchIds.has(t.branchId));
     return branchScoped.length > 0 ? branchScoped : pool;

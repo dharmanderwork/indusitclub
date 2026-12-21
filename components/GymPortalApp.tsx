@@ -17,11 +17,13 @@ import {
   canAssignTargetRole,
   canPerformAction,
   deductPtSession,
+  evaluateBranchDeletion,
   evaluateCheckInEligibility,
   evaluateCrossBranchCheckIn,
   formatInvoiceNumber,
   getSameDayVisitingBranchId,
   hasBookingConflict,
+  resolveStaffOnboardingDecision,
   ROLE_META,
   scopeRecordsByTenantAndBranch,
   toIstDateKey,
@@ -689,6 +691,162 @@ export function GymPortalApp({
       return { ok: true };
     }
 
+    if (action === 'delete_branch') {
+      const branchId = Number(payload.branchId);
+      const decision = evaluateBranchDeletion({
+        actorRole: role,
+        totalBranchesInTenant: bundle.branches.filter((b) => b.tenantId === tenant.id).length,
+        linkedMembersCount: bundle.members.filter((m) => m.branchId === branchId).length,
+        linkedTrainersCount: bundle.trainers.filter((t) => t.branchId === branchId).length,
+        linkedUsersCount: (bundle.users ?? []).filter((u) => u.branchId === branchId).length,
+        linkedInvoicesCount: bundle.invoices.filter((i) => i.branchId === branchId).length,
+        linkedAttendanceCount: bundle.attendance.filter((a) => a.branchId === branchId).length,
+        linkedPtSessionsCount: bundle.ptSessions.filter((s) => s.branchId === branchId).length,
+        linkedLeadsCount: bundle.leads.filter((l) => l.branchId === branchId).length,
+        linkedPurchasesCount: bundle.ptPurchases.filter((p) => p.branchId === branchId).length,
+        linkedAssessmentsCount: bundle.assessments.filter((a) => a.branchId === branchId).length,
+      });
+      if (!decision.ok) return { ok: false, error: decision.error };
+      setBundle({
+        ...bundle,
+        branches: bundle.branches.filter((b) => b.id !== branchId),
+      });
+      return { ok: true };
+    }
+
+    if (action === 'create_plan') {
+      if (!ROLE_META[role].canManagePlans) {
+        return { ok: false, error: 'Only Admin or Super Admin can add membership plans.' };
+      }
+      const name = String(payload.name ?? '').trim();
+      const priceInr = Math.max(0, Math.round(Number(payload.priceInr ?? 0)));
+      if (!name || priceInr <= 0) {
+        return { ok: false, error: 'Plan name and a positive price (INR) are required.' };
+      }
+      const nextId = Math.max(0, ...bundle.plans.map((p) => p.id)) + 1;
+      setBundle({
+        ...bundle,
+        plans: [
+          ...bundle.plans,
+          {
+            id: nextId,
+            tenantId: tenant.id,
+            name,
+            planType: String(payload.planType ?? 'Standard'),
+            durationDays: Math.max(1, Math.round(Number(payload.durationDays ?? 30))),
+            priceInr,
+            joiningFeeInr: Math.max(0, Math.round(Number(payload.joiningFeeInr ?? 0))),
+            taxRate: Math.min(28, Math.max(0, Math.round(Number(payload.taxRate ?? 18)))),
+            branchScope: String(payload.branchScope ?? 'All Branches'),
+            accessRules: String(payload.accessRules ?? 'Full floor access · 05:30–22:30'),
+            addons: String(payload.addons ?? ''),
+            isActive: payload.isActive === undefined ? true : Boolean(payload.isActive),
+          },
+        ],
+      });
+      return { ok: true };
+    }
+
+    if (action === 'toggle_plan_status') {
+      if (!ROLE_META[role].canManagePlans) {
+        return { ok: false, error: 'Only Admin or Super Admin can update membership plans.' };
+      }
+      const planId = Number(payload.planId);
+      const isActive = Boolean(payload.isActive);
+      setBundle({
+        ...bundle,
+        plans: bundle.plans.map((p) => (p.id === planId ? { ...p, isActive } : p)),
+      });
+      return { ok: true };
+    }
+
+    if (action === 'delete_plan') {
+      if (!ROLE_META[role].canManagePlans) {
+        return { ok: false, error: 'Only Admin or Super Admin can delete membership plans.' };
+      }
+      const planId = Number(payload.planId);
+      const linked = bundle.members.filter((m) => m.planId === planId).length;
+      if (linked > 0) {
+        return {
+          ok: false,
+          error: `Cannot delete plan while ${linked} member(s) are assigned to it. Archive it instead.`,
+        };
+      }
+      setBundle({
+        ...bundle,
+        plans: bundle.plans.filter((p) => p.id !== planId),
+      });
+      return { ok: true };
+    }
+
+    if (action === 'onboard_trainer') {
+      const requestedBranchId = Number(payload.branchId);
+      const actorBranch =
+        ROLE_META[role].isBranchLocked && selectedBranchId !== 'all' ? selectedBranchId : null;
+      const decision = resolveStaffOnboardingDecision({
+        actorRole: role,
+        actorBranchId: actorBranch,
+        requestedBranchId,
+        requestedActive: payload.isActive === undefined ? true : Boolean(payload.isActive),
+      });
+      if (!decision.ok) return { ok: false, error: decision.error };
+      const fullName = String(payload.fullName ?? '').trim();
+      const speciality = String(payload.speciality ?? '').trim();
+      if (!fullName || !speciality) {
+        return { ok: false, error: 'Full name and speciality are required.' };
+      }
+      const roleType = String(payload.roleType ?? 'Trainer') === 'Consultant' ? 'Consultant' : 'Trainer';
+      const nextId = Math.max(0, ...bundle.trainers.map((t) => t.id)) + 1;
+      setBundle({
+        ...bundle,
+        trainers: [
+          ...bundle.trainers,
+          {
+            id: nextId,
+            tenantId: tenant.id,
+            branchId: decision.branchId,
+            fullName,
+            roleType,
+            speciality,
+            certifications: String(payload.certifications ?? '').trim() || 'Certified Specialist',
+            bio: String(payload.bio ?? '').trim(),
+            availability:
+              String(payload.availability ?? 'Mon–Sat · 06:00–11:00 & 17:00–21:00').trim(),
+            consultationFeeInr: Math.max(0, Math.round(Number(payload.consultationFeeInr ?? 1200))),
+            commissionPct: decision.canSetCommission
+              ? Math.min(80, Math.max(0, Math.round(Number(payload.commissionPct ?? 30))))
+              : 0,
+            assignedMembersCount: 0,
+            sessionsDelivered: 0,
+            retentionPct: 100,
+            isActive: decision.isActive,
+          },
+        ],
+      });
+      return {
+        ok: true,
+        warning: decision.isActive
+          ? ''
+          : 'Application submitted as Pending Activation. A Branch Manager or Admin must activate this profile before bookings open.',
+      };
+    }
+
+    if (action === 'set_trainer_active') {
+      if (!ROLE_META[role].canActivateStaff) {
+        return {
+          ok: false,
+          error: 'Only Branch Manager, Admin, or Super Admin can activate or deactivate trainers/consultants.',
+        };
+      }
+      const trainerId = Number(payload.trainerId);
+      const isActive = Boolean(payload.isActive);
+      setBundle({
+        ...bundle,
+        trainers: bundle.trainers.map((t) => (t.id === trainerId ? { ...t, isActive } : t)),
+      });
+      return { ok: true };
+    }
+
     if (action === 'update_website_cms') {
       setBundle({
         ...bundle,
@@ -1194,9 +1352,19 @@ export function GymPortalApp({
 
   const scopedTrainers = useMemo(() => {
     if (!bundle) return [];
-    if (roleMeta.canViewCommission) return bundle.trainers;
-    return bundle.trainers.map((t) => ({ ...t, commissionPct: 0 }));
-  }, [bundle, roleMeta.canViewCommission]);
+    let list = bundle.trainers;
+    if (role === 'member') {
+      list = list.filter((t) => t.isActive);
+    } else if (role === 'trainer' || role === 'consultant') {
+      list = list.filter(
+        (t) => t.isActive && (selectedBranchId === 'all' || t.branchId === selectedBranchId),
+      );
+    } else if ((role === 'branch_manager' || role === 'front_desk') && selectedBranchId !== 'all') {
+      list = list.filter((t) => t.branchId === selectedBranchId);
+    }
+    if (roleMeta.canViewCommission) return list;
+    return list.map((t) => ({ ...t, commissionPct: 0 }));
+  }, [bundle, role, selectedBranchId, roleMeta.canViewCommission]);
 
   const scopedTeamUsers = useMemo(() => {
     if (!bundle || !roleMeta.canViewTeam || !bundle.users) return [];
@@ -1694,7 +1862,15 @@ export function GymPortalApp({
               tenant={activeTenant}
               branches={bundle.branches}
               plans={bundle.plans}
+              canDeleteBranch={roleMeta.canDeleteBranches}
+              canManagePlans={roleMeta.canManagePlans}
               onCreateBranch={(p) => runAction('create_branch', p)}
+              onDeleteBranch={(branchId) => runAction('delete_branch', { branchId })}
+              onCreatePlan={(p) => runAction('create_plan', p)}
+              onTogglePlanStatus={(planId, isActive) =>
+                runAction('toggle_plan_status', { planId, isActive })
+              }
+              onDeletePlan={(planId) => runAction('delete_plan', { planId })}
               onUpdateWebsiteCms={(p) => runAction('update_website_cms', p)}
             />
           )}
@@ -1703,10 +1879,21 @@ export function GymPortalApp({
             <PortalTeamView
               tenant={activeTenant}
               actorRole={role}
+              actorBranchId={
+                authUser?.branchId ??
+                (roleMeta.isBranchLocked && selectedBranchId !== 'all' ? selectedBranchId : null)
+              }
               users={scopedTeamUsers}
+              trainers={scopedTrainers}
               branches={bundle.branches}
+              canViewTeam={roleMeta.canViewTeam}
               canManageTeam={roleMeta.canManageTeam}
+              canOnboardStaff={roleMeta.canOnboardStaff}
+              canActivateStaff={roleMeta.canActivateStaff}
+              canViewCommission={roleMeta.canViewCommission}
               onUpdateUserRole={(p) => runAction('update_user_role', p)}
+              onOnboardTrainer={(p) => runAction('onboard_trainer', p)}
+              onSetTrainerActive={(p) => runAction('set_trainer_active', p)}
             />
           )}
 
