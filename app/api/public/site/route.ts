@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getPublicSiteData, getWorkspaceBundle } from '../../../../src/db/queries.ts';
+import { isDemoPreviewEnabled } from '../../../../src/lib/client-config.ts';
 
 export async function GET(req: Request) {
   try {
@@ -8,6 +9,12 @@ export async function GET(req: Request) {
     const tenantIdParam = searchParams.get('tenantId');
 
     if (includePreview) {
+      if (!isDemoPreviewEnabled()) {
+        return NextResponse.json(
+          { error: 'Demo preview is disabled in production. Please sign in.' },
+          { status: 403 },
+        );
+      }
       const requestedTenantId = tenantIdParam ? Number(tenantIdParam) : undefined;
       const bundle = await getWorkspaceBundle(
         requestedTenantId && Number.isFinite(requestedTenantId)

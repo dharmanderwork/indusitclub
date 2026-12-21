@@ -1534,7 +1534,7 @@ async function ensureAssessmentSeeded(): Promise<void> {
         heightCm: 165,
         weightKg: 61.5,
         bmi: 22.6,
-        bmrKcal: 1346,
+        bmrKcal: 1330,
         abdomenCm: 74,
         iliacCm: 82,
         waistCm: 72,
@@ -1594,7 +1594,7 @@ async function ensureAssessmentSeeded(): Promise<void> {
     weightKg: 61.5,
     heightCm: 165,
     bmi: 22.6,
-    bmrKcal: 1346,
+    bmrKcal: 1330,
     bodyFatPct: 23.8,
     bodyFatMethod: 'Jackson-Pollock 3-Site',
     waistCm: 72,
@@ -1618,7 +1618,11 @@ async function ensureAssessmentSeeded(): Promise<void> {
   });
 }
 
-export async function ensureSeeded(): Promise<void> {
+export async function ensureSeeded(options?: { force?: boolean }): Promise<void> {
+  const isProd = process.env['NODE_ENV'] === 'production' || process.env['VERCEL_ENV'] === 'production';
+  if (isProd && !options?.force && process.env['ALLOW_DEMO_SEED'] !== 'true') {
+    return;
+  }
   if (!seedPromise) {
     seedPromise = runSeed()
       .then(() => ensureAssessmentSeeded())

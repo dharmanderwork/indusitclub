@@ -30,18 +30,21 @@ import {
   applyPaymentOrRefund,
   calculateGstInvoice,
   calculateMembershipEndDate,
+  canAssignTargetRole,
   deductPtSession,
   evaluateCheckInEligibility,
   evaluateCrossBranchCheckIn,
   formatInvoiceNumber,
   hasBookingConflict,
+  isBranchOwnershipAllowed,
+  ROLE_META,
 } from '../../lib/gym-rules';
 import {
   calculateNextReassessmentDate,
   evaluateParqSubmission,
 } from '../../lib/assessment-calc';
 import { PT_ONLY_ASSESSMENT_TYPES } from '../../lib/assessment-config';
-import type { UserRole, WorkspaceBundle } from '../../lib/types';
+import type { StaffUserRecord, UserRole, WorkspaceBundle } from '../../lib/types';
 
 function wrapDbError(context: string, error: unknown): never {
   console.error(`Database error (${context}):`, error);
@@ -358,6 +361,7 @@ export async function getWorkspaceBundle(
       tenantParqResponses,
       tenantParqReviews,
       tenantSnapshots,
+      tenantUsers,
     ] = await Promise.all([
       db.select().from(branches).where(eq(branches.tenantId, tid)).orderBy(branches.id),
       db
@@ -417,6 +421,7 @@ export async function getWorkspaceBundle(
         .from(fitnessTestSnapshots)
         .where(eq(fitnessTestSnapshots.tenantId, tid))
         .orderBy(desc(fitnessTestSnapshots.assessmentDate), desc(fitnessTestSnapshots.id)),
+      db.select().from(users).where(eq(users.tenantId, tid)).orderBy(desc(users.id)),
     ]);
 
     let scopedMembers = tenantMembers;
@@ -449,7 +454,9 @@ export async function getWorkspaceBundle(
     }));
 
     const role = options?.role;
+    const roleMeta = role && role in ROLE_META ? ROLE_META[role] : undefined;
     const assignedBranchId = options?.branchId ?? null;
+    let scopedUsers: StaffUserRecord[] | undefined = undefined;
 
     // Strict member privacy scoping: authenticated members only receive their own records
     if (role === 'member' && options?.memberEmail) {
@@ -488,7 +495,16 @@ export async function getWorkspaceBundle(
       scopedLeads = [];
       scopedAudit = [];
     } else if (role === 'front_desk') {
-      // Front Desk sees PAR-Q clearance status only; sensitive health answers and fitness test details are redacted.
+      // Front Desk sees PAR-Q clearance status only; sensitive health answers, notes, and fitness test details are redacted.
+      scopedMembers = tenantMembers.map((m) => ({ ...m, healthNotes: '' }));
+      if (assignedBranchId) {
+        scopedInvoices = tenantInvoices.filter((i) => i.branchId === assignedBranchId);
+        scopedPayments = tenantPayments.filter((p) => p.branchId === assignedBranchId);
+        scopedAttendance = tenantAttendance.filter((a) => a.branchId === assignedBranchId);
+        scopedPurchases = tenantPurchases.filter((p) => p.branchId === assignedBranchId);
+        scopedSessions = tenantSessions.filter((s) => s.branchId === assignedBranchId);
+        scopedLeads = tenantLeads.filter((l) => l.branchId === assignedBranchId);
+      }
       scopedAssessments = scopedAssessments.map((a) => ({
         ...a,
         payloadJson: '{}',
@@ -500,35 +516,57 @@ export async function getWorkspaceBundle(
       scopedParqReviews = [];
       scopedSnapshots = [];
       scopedAudit = [];
-    } else if (
-      assignedBranchId &&
-      (role === 'branch_manager' || role === 'trainer' || role === 'consultant')
-    ) {
-      scopedMembers = tenantMembers.filter((m) => m.branchId === assignedBranchId);
-      scopedInvoices = tenantInvoices.filter((i) => i.branchId === assignedBranchId);
-      scopedPayments = tenantPayments.filter((p) => p.branchId === assignedBranchId);
-      scopedAttendance = tenantAttendance.filter((a) => a.branchId === assignedBranchId);
-      scopedPurchases = tenantPurchases.filter((p) => p.branchId === assignedBranchId);
-      scopedSessions = tenantSessions.filter((s) => s.branchId === assignedBranchId);
-      scopedAssessments = scopedAssessments.filter((a) => a.branchId === assignedBranchId);
-      const allowedMemberIds = new Set(scopedMembers.map((m) => m.id));
-      scopedParqResponses = scopedParqResponses.filter((r) => allowedMemberIds.has(r.memberId));
-      scopedParqReviews = scopedParqReviews.filter((r) => allowedMemberIds.has(r.memberId));
-      scopedSnapshots = scopedSnapshots.filter((s) => s.branchId === assignedBranchId);
-      scopedLeads = tenantLeads.filter((l) => l.branchId === assignedBranchId);
+    } else if (role === 'branch_manager' || role === 'trainer' || role === 'consultant') {
+      if (assignedBranchId) {
+        scopedMembers = tenantMembers.filter((m) => m.branchId === assignedBranchId);
+        scopedInvoices = tenantInvoices.filter((i) => i.branchId === assignedBranchId);
+        scopedPayments = tenantPayments.filter((p) => p.branchId === assignedBranchId);
+        scopedAttendance = tenantAttendance.filter((a) => a.branchId === assignedBranchId);
+        scopedPurchases = tenantPurchases.filter((p) => p.branchId === assignedBranchId);
+        scopedSessions = tenantSessions.filter((s) => s.branchId === assignedBranchId);
+        scopedAssessments = scopedAssessments.filter((a) => a.branchId === assignedBranchId);
+        const allowedMemberIds = new Set(scopedMembers.map((m) => m.id));
+        scopedParqResponses = scopedParqResponses.filter((r) => allowedMemberIds.has(r.memberId));
+        scopedParqReviews = scopedParqReviews.filter((r) => allowedMemberIds.has(r.memberId));
+        scopedSnapshots = scopedSnapshots.filter((s) => s.branchId === assignedBranchId);
+        scopedLeads = tenantLeads.filter((l) => l.branchId === assignedBranchId);
+      }
       if (role === 'trainer' || role === 'consultant') {
         scopedInvoices = [];
         scopedPayments = [];
+        scopedLeads = [];
         scopedAudit = [];
       }
     }
+
+    if (!roleMeta || roleMeta.canViewTeam) {
+      const relevantUsers =
+        role === 'branch_manager' && assignedBranchId
+          ? tenantUsers.filter((u) => u.branchId === assignedBranchId)
+          : tenantUsers;
+      scopedUsers = relevantUsers.map((u) => ({
+        id: u.id,
+        tenantId: u.tenantId,
+        branchId: u.branchId,
+        name: u.name,
+        email: u.email,
+        phone: u.phone,
+        role: (u.role as UserRole) in ROLE_META ? (u.role as UserRole) : 'member',
+        createdAt: u.createdAt.toISOString(),
+      }));
+    }
+
+    const canSeeCommission = !roleMeta || roleMeta.canViewCommission;
+    const maskedTrainers = canSeeCommission
+      ? tenantTrainers
+      : tenantTrainers.map((t) => ({ ...t, commissionPct: 0 }));
 
     return {
       tenants: canSwitchTenants ? allTenants : [targetTenant],
       activeTenantId: tid,
       branches: tenantBranches,
       plans: tenantPlans,
-      trainers: tenantTrainers,
+      trainers: maskedTrainers,
       members: scopedMembers,
       invoices: scopedInvoices.map((inv) => ({
         ...inv,
@@ -558,6 +596,7 @@ export async function getWorkspaceBundle(
       parqResponses: scopedParqResponses,
       parqReviews: scopedParqReviews,
       fitnessTestSnapshots: scopedSnapshots,
+      users: scopedUsers,
     };
   } catch (error) {
     wrapDbError('getWorkspaceBundle', error);
@@ -565,13 +604,19 @@ export async function getWorkspaceBundle(
 }
 
 export async function executeWorkspaceMutation(
-  actor: { email: string; role: string },
+  actor: { email: string; role: string; branchId?: number | null },
   tenantId: number,
   action: string,
   payload: Record<string, unknown>,
 ) {
   try {
     await ensureSeeded();
+    const actorRole = (actor.role as UserRole) in ROLE_META ? (actor.role as UserRole) : 'member';
+    const actorMeta = ROLE_META[actorRole];
+    const actorBranchId = actor.branchId ?? null;
+    const assertBranch = (targetBranchId: number | null) =>
+      isBranchOwnershipAllowed({ role: actorRole, actorBranchId, targetBranchId });
+
     const [tenant] = await db
       .select()
       .from(tenants)
@@ -581,10 +626,16 @@ export async function executeWorkspaceMutation(
 
     switch (action) {
       case 'register_member': {
+        if (!actorMeta.canRegisterMember) {
+          return { ok: false, error: 'Forbidden: Your role cannot register members.' };
+        }
         const fullName = String(payload.fullName ?? '').trim();
         const phone = String(payload.phone ?? '').trim();
         const email = String(payload.email ?? '').trim();
         const branchId = Number(payload.branchId);
+        if (!assertBranch(branchId)) {
+          return { ok: false, error: 'Forbidden: You can only register members in your assigned branch.' };
+        }
         const planId = Number(payload.planId);
         const discountInr = Math.max(0, Number(payload.discountInr ?? 0));
         const paymentMode = String(payload.paymentMode ?? 'UPI');
@@ -711,6 +762,9 @@ export async function executeWorkspaceMutation(
       }
 
       case 'freeze_or_renew_member': {
+        if (!actorMeta.canFreezeOrRenew) {
+          return { ok: false, error: 'Forbidden: Your role cannot freeze or renew memberships.' };
+        }
         const memberId = Number(payload.memberId);
         const mode = String(payload.mode ?? 'freeze');
         const days = Math.max(1, Number(payload.days ?? 14));
@@ -722,6 +776,9 @@ export async function executeWorkspaceMutation(
           .where(and(eq(members.id, memberId), eq(members.tenantId, tenantId)))
           .limit(1);
         if (!member) return { ok: false, error: 'Member not found.' };
+        if (!assertBranch(member.branchId)) {
+          return { ok: false, error: 'Forbidden: Member belongs to another branch.' };
+        }
 
         const nextEndDate = calculateMembershipEndDate(member.endDate, days, 0);
         const nextStatus = mode === 'freeze' ? 'Frozen' : 'Active';
@@ -774,7 +831,7 @@ export async function executeWorkspaceMutation(
           memberStatus: member.status,
           balanceDueInr: totalDues,
           overrideReason,
-          canOverride: true,
+          canOverride: actorMeta.canOverrideCheckIn,
         });
         if (!eligibility.allowed) {
           return { ok: false, error: eligibility.reason, requiresOverride: true };
@@ -842,6 +899,9 @@ export async function executeWorkspaceMutation(
       }
 
       case 'record_payment': {
+        if (!actorMeta.canManageBilling) {
+          return { ok: false, error: 'Forbidden: Your role cannot record payments or refunds.' };
+        }
         const invoiceId = Number(payload.invoiceId);
         const amountInr = Number(payload.amountInr);
         const paymentMode = String(payload.paymentMode ?? 'UPI');
@@ -854,8 +914,11 @@ export async function executeWorkspaceMutation(
           .where(and(eq(invoices.id, invoiceId), eq(invoices.tenantId, tenantId)))
           .limit(1);
         if (!inv) return { ok: false, error: 'Invoice not found.' };
+        if (!assertBranch(inv.branchId)) {
+          return { ok: false, error: 'Forbidden: Invoice belongs to another branch.' };
+        }
 
-        const isAdmin = actor.role === 'super_admin' || actor.role === 'gym_owner';
+        const isAdmin = actorMeta.canApproveHighRefund;
         const calc = applyPaymentOrRefund({
           totalInr: inv.totalInr,
           currentPaidInr: inv.paidInr,
@@ -928,6 +991,10 @@ export async function executeWorkspaceMutation(
         if (!member || !trainer) {
           return { ok: false, error: 'Valid member and trainer/consultant are required.' };
         }
+        const effectiveBranchId = branchId || member.branchId;
+        if (actorRole !== 'member' && !assertBranch(effectiveBranchId)) {
+          return { ok: false, error: 'Forbidden: You can only schedule sessions in your assigned branch.' };
+        }
 
         const existing = await db
           .select()
@@ -989,6 +1056,9 @@ export async function executeWorkspaceMutation(
           .where(and(eq(ptSessions.id, sessionId), eq(ptSessions.tenantId, tenantId)))
           .limit(1);
         if (!session) return { ok: false, error: 'Session not found.' };
+        if (!assertBranch(session.branchId)) {
+          return { ok: false, error: 'Forbidden: Session belongs to another branch.' };
+        }
 
         await db
           .update(ptSessions)
@@ -1021,6 +1091,9 @@ export async function executeWorkspaceMutation(
       }
 
       case 'create_branch': {
+        if (!actorMeta.canManageBranchesCms) {
+          return { ok: false, error: 'Forbidden: Only Admin or Super Admin can create branches.' };
+        }
         const name = String(payload.name ?? '').trim();
         const code = String(payload.code ?? '').trim().toUpperCase();
         const address = String(payload.address ?? '').trim();
@@ -1046,6 +1119,9 @@ export async function executeWorkspaceMutation(
       }
 
       case 'update_website_cms': {
+        if (!actorMeta.canManageBranchesCms) {
+          return { ok: false, error: 'Forbidden: Only Admin or Super Admin can update website CMS.' };
+        }
         const heroTitle = String(payload.websiteHeroTitle ?? '').trim();
         const heroSubtitle = String(payload.websiteHeroSubtitle ?? '').trim();
         const offerBanner = String(payload.websiteOfferBanner ?? '').trim();
@@ -1061,7 +1137,69 @@ export async function executeWorkspaceMutation(
         return { ok: true };
       }
 
+      case 'update_user_role': {
+        if (!actorMeta.canManageTeam) {
+          return { ok: false, error: 'Forbidden: Only Admin or Super Admin can manage staff roles.' };
+        }
+        const userId = Number(payload.userId);
+        const nextRoleRaw = String(payload.role ?? '').trim() as UserRole;
+        const rawBranchId = payload.branchId;
+        const nextBranchId =
+          rawBranchId === null || rawBranchId === '' || rawBranchId === undefined
+            ? null
+            : Number(rawBranchId);
+
+        if (!(nextRoleRaw in ROLE_META)) {
+          return { ok: false, error: 'Invalid target role.' };
+        }
+
+        const [targetUser] = await db
+          .select()
+          .from(users)
+          .where(and(eq(users.id, userId), eq(users.tenantId, tenantId)))
+          .limit(1);
+        if (!targetUser) return { ok: false, error: 'User account not found in this gym.' };
+
+        if (!canAssignTargetRole(actorRole, nextRoleRaw, targetUser.role as UserRole)) {
+          return {
+            ok: false,
+            error: 'Forbidden: Only Super Admin can assign or modify Super Admin accounts.',
+          };
+        }
+
+        if (nextBranchId !== null) {
+          const [branchRow] = await db
+            .select({ id: branches.id })
+            .from(branches)
+            .where(and(eq(branches.id, nextBranchId), eq(branches.tenantId, tenantId)))
+            .limit(1);
+          if (!branchRow) {
+            return { ok: false, error: 'Selected branch does not belong to this gym.' };
+          }
+        }
+
+        await db
+          .update(users)
+          .set({ role: nextRoleRaw, branchId: nextBranchId })
+          .where(and(eq(users.id, targetUser.id), eq(users.tenantId, tenantId)));
+
+        await db.insert(auditLogs).values({
+          tenantId,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'USER_ROLE_UPDATED',
+          entityType: 'User',
+          entityId: targetUser.email,
+          details: `Updated ${targetUser.email} role ${targetUser.role} -> ${nextRoleRaw}, branchId: ${nextBranchId ?? 'all'}.`,
+        });
+
+        return { ok: true };
+      }
+
       case 'create_tenant': {
+        if (!actorMeta.canManageTenants) {
+          return { ok: false, error: 'Forbidden: Only Super Admin can create gym tenants.' };
+        }
         const name = String(payload.name ?? '').trim();
         const domain = String(payload.domain ?? '').trim().toLowerCase();
         const gstNumber = String(payload.gstNumber ?? '29AABCI0000F1Z1').trim();
@@ -1141,6 +1279,9 @@ export async function executeWorkspaceMutation(
       }
 
       case 'toggle_tenant_status': {
+        if (!actorMeta.canManageTenants) {
+          return { ok: false, error: 'Forbidden: Only Super Admin can change tenant status.' };
+        }
         const targetId = Number(payload.targetTenantId);
         const nextStatus = String(payload.status) === 'Suspended' ? 'Suspended' : 'Active';
         await db
@@ -1165,12 +1306,18 @@ export async function executeWorkspaceMutation(
           return { ok: false, error: 'Unsupported assessment form type.' };
         }
 
+        if (!actorMeta.canAccessSensitiveAssessments) {
+          return { ok: false, error: 'Forbidden: Your role cannot edit clinical assessments.' };
+        }
         const [member] = await db
           .select()
           .from(members)
           .where(and(eq(members.id, memberId), eq(members.tenantId, tenantId)))
           .limit(1);
         if (!member) return { ok: false, error: 'Member not found.' };
+        if (actorRole !== 'member' && !assertBranch(member.branchId)) {
+          return { ok: false, error: 'Forbidden: Member belongs to another branch.' };
+        }
 
         if (PT_ONLY_ASSESSMENT_TYPES.includes(assessmentType as (typeof PT_ONLY_ASSESSMENT_TYPES)[number])) {
           const memberPtPurchases = await db
@@ -1361,12 +1508,18 @@ export async function executeWorkspaceMutation(
         const reviewNotes = String(payload.reviewNotes ?? '').trim().slice(0, 2000);
         const trainerSig = String(payload.trainerSignature ?? '').trim().slice(0, 160);
 
+        if (!actorMeta.canReviewParq) {
+          return { ok: false, error: 'Forbidden: Your role cannot review PAR-Q medical clearance.' };
+        }
         const [existing] = await db
           .select()
           .from(assessments)
           .where(and(eq(assessments.id, assessmentId), eq(assessments.tenantId, tenantId)))
           .limit(1);
         if (!existing) return { ok: false, error: 'Assessment record not found.' };
+        if (!assertBranch(existing.branchId)) {
+          return { ok: false, error: 'Forbidden: Assessment belongs to another branch.' };
+        }
 
         const [member] = await db
           .select({ fullName: members.fullName, memberCode: members.memberCode })
@@ -1426,12 +1579,18 @@ export async function executeWorkspaceMutation(
         const referralRecommended = Boolean(payload.referralRecommended);
         const trainerSig = String(payload.trainerSignature ?? actor.email).trim().slice(0, 160);
 
+        if (!actorMeta.canReviewParq) {
+          return { ok: false, error: 'Forbidden: Your role cannot save clinical observations.' };
+        }
         const [existing] = await db
           .select()
           .from(assessments)
           .where(and(eq(assessments.id, assessmentId), eq(assessments.tenantId, tenantId)))
           .limit(1);
         if (!existing) return { ok: false, error: 'Assessment record not found.' };
+        if (!assertBranch(existing.branchId)) {
+          return { ok: false, error: 'Forbidden: Assessment belongs to another branch.' };
+        }
 
         let parsed: Record<string, unknown> = {};
         try {
@@ -1490,12 +1649,18 @@ export async function executeWorkspaceMutation(
         const trainerNotes = String(payload.trainerNotes ?? '').trim().slice(0, 2000);
         const trainerSignature = String(payload.trainerSignature ?? actor.email).trim().slice(0, 160);
 
+        if (!actorMeta.canEditFitnessTests) {
+          return { ok: false, error: 'Forbidden: Your role cannot record physical fitness assessments.' };
+        }
         const [member] = await db
           .select()
           .from(members)
           .where(and(eq(members.id, memberId), eq(members.tenantId, tenantId)))
           .limit(1);
         if (!member) return { ok: false, error: 'Member not found.' };
+        if (!assertBranch(member.branchId)) {
+          return { ok: false, error: 'Forbidden: Member belongs to another branch.' };
+        }
 
         const existingVersions = await db
           .select({ version: assessments.version })

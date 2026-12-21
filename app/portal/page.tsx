@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { Suspense } from 'react';
 import { getPublicSiteData } from '@/src/db/queries.ts';
+import { isDemoPreviewEnabled } from '@/src/lib/client-config.ts';
 import { GymPortalApp } from '@/components/GymPortalApp';
 
 export const dynamic = 'force-dynamic';
@@ -33,6 +34,7 @@ export default async function PortalPage() {
       }
     >
       <GymPortalApp
+        demoPreviewEnabled={isDemoPreviewEnabled()}
         configuredClient={{
           id: tenant.id,
           slug: tenant.slug,

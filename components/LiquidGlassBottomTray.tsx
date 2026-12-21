@@ -15,6 +15,7 @@ import {
   QrCode,
   ShieldCheck,
   UserCheck,
+  UserCog,
   Users,
   X,
 } from 'lucide-react';
@@ -34,6 +35,7 @@ export const SECTION_LABELS: Record<
   pt: { label: 'PT Portal', shortLabel: 'PT', icon: Dumbbell },
   consultations: { label: 'Consultations', shortLabel: 'Care', icon: HeartPulse },
   branches: { label: 'Branches & CMS', shortLabel: 'Branches', icon: Building2 },
+  team: { label: 'Team & Access', shortLabel: 'Team', icon: UserCog },
   reports: { label: 'Reports', shortLabel: 'Reports', icon: BarChart3 },
   tenants: { label: 'Multi-Tenant', shortLabel: 'Clients', icon: ShieldCheck },
 };

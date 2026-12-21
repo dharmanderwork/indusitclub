@@ -50,11 +50,25 @@ export function resolveSiteBaseUrl(tenantDomain?: string): string {
   if (envUrl && /^https?:\/\//i.test(envUrl)) {
     return envUrl;
   }
+  const vercelProdHost = (process.env.VERCEL_PROJECT_PRODUCTION_URL ?? '').trim().replace(/\/+$/, '');
+  if (vercelProdHost) {
+    return vercelProdHost.startsWith('http') ? vercelProdHost : `https://${vercelProdHost}`;
+  }
   const cleanDomain = (tenantDomain ?? 'indusfitclub.com')
     .trim()
     .replace(/^https?:\/\//i, '')
     .replace(/\/+$/, '');
   return `https://${cleanDomain}`;
+}
+
+export function isDemoPreviewEnabled(): boolean {
+  const flag = (process.env.ENABLE_DEMO_PREVIEW ?? '').trim().toLowerCase();
+  if (flag === 'true' || flag === '1') return true;
+  if (flag === 'false' || flag === '0') return false;
+  // Safe by default: never expose unauthenticated demo preview on Vercel production
+  const isVercelProd =
+    process.env.VERCEL === '1' && process.env.VERCEL_ENV === 'production';
+  return !isVercelProd;
 }
 
 export function safeJsonLd(data: unknown): string {

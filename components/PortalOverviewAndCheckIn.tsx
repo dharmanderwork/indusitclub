@@ -14,42 +14,56 @@ import {
   UserCheck,
 } from 'lucide-react';
 import type {
+  AssessmentRecord,
   AttendanceRecordItem,
   BranchRecord,
   InvoiceRecord,
+  LeadRecord,
   MemberRecord,
   PortalSection,
   PtSessionRecord,
   TenantRecord,
+  UserRole,
 } from '@/lib/types';
 import {
   evaluateCheckInEligibility,
   evaluateCrossBranchCheckIn,
   formatInr,
   resolveMemberByQrOrQuery,
+  toIstDateKey,
 } from '@/lib/gym-rules';
 import { QrScannerPanel } from './QrScannerPanel';
 
 interface OverviewProps {
+  role: UserRole;
   tenant: TenantRecord;
   branches: BranchRecord[];
+  activeBranchId: number | 'all';
   members: MemberRecord[];
   allMembers: MemberRecord[];
   invoices: InvoiceRecord[];
   attendance: AttendanceRecordItem[];
   ptSessions: PtSessionRecord[];
+  assessments?: AssessmentRecord[];
+  leads?: LeadRecord[];
   onNavigate: (section: PortalSection) => void;
+  onOpenMemberAssessment?: (memberId: number) => void;
 }
 
 export function PortalOverviewView({
+  role,
   tenant,
   branches,
+  activeBranchId,
   members,
   allMembers,
   invoices,
   attendance,
   ptSessions,
+  assessments = [],
+  leads = [],
   onNavigate,
+  onOpenMemberAssessment,
 }: OverviewProps) {
   const activeMembers = members.filter((m) => m.status === 'Active');
   const attentionMembers = members.filter(
@@ -58,43 +72,491 @@ export function PortalOverviewView({
   const liveInside = attendance.filter((a) => !a.checkOutAt);
   const totalCollected = invoices.reduce((sum, i) => sum + i.paidInr, 0);
   const totalDue = invoices.reduce((sum, i) => sum + i.balanceDueInr, 0);
+  const dueInvoicesCount = invoices.filter((i) => i.balanceDueInr > 0).length;
   const upcomingSessions = ptSessions.filter((s) => s.status === 'Scheduled');
+  const activeBranchObj =
+    activeBranchId !== 'all' ? branches.find((b) => b.id === activeBranchId) : undefined;
+  const visibleBranches = activeBranchObj ? [activeBranchObj] : branches;
+  const [todayIst] = useState(() => toIstDateKey(new Date().toISOString()));
+  const checkInsToday = attendance.filter((a) => toIstDateKey(a.checkInAt) === todayIst).length;
 
   const branchNameById = useMemo(
     () => new Map(branches.map((b) => [b.id, b.name])),
     [branches],
   );
-  const memberHomeBranchById = useMemo(
-    () => new Map(allMembers.map((m) => [m.id, m.branchId])),
+  const memberById = useMemo(
+    () => new Map(allMembers.map((m) => [m.id, m])),
     [allMembers],
   );
 
-  const branchOccupancy = branches.map((b) => {
+  // Real 7-day check-in trend derived from actual database attendance rows (zero hardcoded numbers).
+  const weeklyFootfall = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const rec of attendance) {
+      const key = toIstDateKey(rec.checkInAt);
+      if (key) counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    const dayLabels = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const result: { day: string; dateKey: string; visits: number }[] = [];
+    const baseMs = Date.parse(`${todayIst}T00:00:00.000Z`);
+    for (let offset = 6; offset >= 0; offset -= 1) {
+      const d = new Date(baseMs - offset * 86400000);
+      const dateKey = d.toISOString().slice(0, 10);
+      result.push({
+        day: dayLabels[d.getUTCDay()],
+        dateKey,
+        visits: counts.get(dateKey) ?? 0,
+      });
+    }
+    return result;
+  }, [attendance, todayIst]);
+  const maxVisits = Math.max(...weeklyFootfall.map((d) => d.visits), 1);
+
+  const branchOccupancy = visibleBranches.map((b) => {
     const inside = liveInside.filter((a) => a.branchId === b.id).length;
     const pct = Math.min(100, Math.round((inside / Math.max(1, b.capacity)) * 100));
     return { branch: b, inside, pct };
   });
 
-  const weeklyFootfall = [
-    { day: 'Mon', visits: 64 },
-    { day: 'Tue', visits: 72 },
-    { day: 'Wed', visits: 68 },
-    { day: 'Thu', visits: 81 },
-    { day: 'Fri', visits: 77 },
-    { day: 'Sat', visits: 94 },
-    { day: 'Sun', visits: Math.max(42, liveInside.length * 14) },
-  ];
-  const maxVisits = Math.max(...weeklyFootfall.map((d) => d.visits), 1);
+  // 1) TRAINER / COACH WORKBENCH (Strictly NO billing, revenue, dues, or leads)
+  if (role === 'trainer') {
+    const ptQueue = ptSessions.filter((s) => s.sessionType === 'PT' && s.status === 'Scheduled');
+    const completedPt = ptSessions.filter((s) => s.sessionType === 'PT' && s.status === 'Completed');
+    const pendingReviews = assessments.filter(
+      (a) =>
+        members.some((m) => m.id === a.memberId) &&
+        (a.status === 'Requires Medical Clearance' || a.status === 'Under Review' || a.flaggedForReview),
+    );
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+          <div>
+            <p className="text-[12px] text-[#737373]">
+              Trainer workbench · {activeBranchObj?.name ?? 'Assigned studio'} · Coaching &amp; assessments only
+            </p>
+            <h1 className="font-display text-[24px] sm:text-[28px] font-semibold tracking-[-0.025em] text-black">
+              My coaching desk
+            </h1>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('assessments')}
+              className="mainline-btn-primary inline-flex h-10 items-center gap-2 rounded-[12px] px-4 text-[14px] font-medium whitespace-nowrap"
+            >
+              Open assessments
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('pt')}
+              className="mainline-btn-outline inline-flex h-10 items-center gap-2 rounded-[12px] px-4 text-[14px] font-medium whitespace-nowrap"
+            >
+              PT schedule
+            </button>
+          </div>
+        </div>
 
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          <div className="mainline-surface rounded-[16px] p-4 sm:p-5">
+            <p className="text-[12px] font-medium text-[#737373]">Branch trainees</p>
+            <p className="font-display mt-2 text-[26px] font-semibold text-black tabular-nums">
+              {activeMembers.length}
+            </p>
+            <p className="mt-1 text-[12px] text-[#24292F]">Active on floor roster</p>
+          </div>
+          <div className="mainline-surface rounded-[16px] p-4 sm:p-5">
+            <p className="text-[12px] font-medium text-[#737373]">Checked in now</p>
+            <p className="font-display mt-2 text-[26px] font-semibold text-[#2667FF] tabular-nums">
+              {liveInside.length}
+            </p>
+            <p className="mt-1 text-[12px] text-[#24292F]">{checkInsToday} visits today</p>
+          </div>
+          <div className="mainline-surface rounded-[16px] p-4 sm:p-5">
+            <p className="text-[12px] font-medium text-[#737373]">Upcoming PT</p>
+            <p className="font-display mt-2 text-[26px] font-semibold text-black tabular-nums">
+              {ptQueue.length}
+            </p>
+            <p className="mt-1 text-[12px] text-[#16A34A]">{completedPt.length} completed</p>
+          </div>
+          <div className="mainline-surface rounded-[16px] p-4 sm:p-5">
+            <p className="text-[12px] font-medium text-[#737373]">PAR-Q / reviews</p>
+            <p className="font-display mt-2 text-[26px] font-semibold text-[#D97706] tabular-nums">
+              {pendingReviews.length}
+            </p>
+            <p className="mt-1 text-[12px] text-[#24292F]">Need coach attention</p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <section className="lg:col-span-6 mainline-surface rounded-[16px] p-5 sm:p-6">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="font-display text-[18px] font-semibold text-black">
+                Upcoming PT sessions
+              </h2>
+              <button
+                type="button"
+                onClick={() => onNavigate('pt')}
+                className="text-[13px] font-medium text-[#0550AE] hover:underline"
+              >
+                Manage sessions
+              </button>
+            </div>
+            {ptQueue.length === 0 ? (
+              <p className="text-[13px] text-[#737373] py-4">No PT sessions scheduled yet.</p>
+            ) : (
+              <div className="divide-y divide-black/[0.06]">
+                {ptQueue.slice(0, 6).map((s) => (
+                  <div key={s.id} className="py-3 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-[14px] font-medium text-black truncate">{s.memberName}</p>
+                      <p className="text-[12px] text-[#737373] tabular-nums">
+                        {s.scheduledDate} · {s.startTime}–{s.endTime} · {s.trainerName}
+                      </p>
+                    </div>
+                    <span className="text-[12px] font-medium text-[#2667FF] shrink-0">Scheduled</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="lg:col-span-6 mainline-surface rounded-[16px] p-5 sm:p-6">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="font-display text-[18px] font-semibold text-black">
+                Assessments &amp; PAR-Q flags
+              </h2>
+              <button
+                type="button"
+                onClick={() => onNavigate('assessments')}
+                className="text-[13px] font-medium text-[#0550AE] hover:underline"
+              >
+                View all
+              </button>
+            </div>
+            {pendingReviews.length === 0 ? (
+              <p className="text-[13px] text-[#737373] py-4">All submitted screenings are cleared.</p>
+            ) : (
+              <div className="divide-y divide-black/[0.06]">
+                {pendingReviews.slice(0, 6).map((a) => {
+                  const m = memberById.get(a.memberId);
+                  return (
+                    <div key={a.id} className="py-3 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-[14px] font-medium text-black truncate">
+                          {m?.fullName ?? `Member #${a.memberId}`}
+                        </p>
+                        <p className="text-[12px] text-[#737373]">
+                          {a.assessmentType} v{a.version} · {a.medicalClearanceStatus}
+                        </p>
+                      </div>
+                      {onOpenMemberAssessment && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenMemberAssessment(a.memberId)}
+                          className="mainline-btn-outline h-8 rounded-[8px] px-3 text-[12px] font-medium shrink-0"
+                        >
+                          Review
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+    );
+  }
+
+  // 2) CONSULTANT WORKBENCH (Strictly NO billing, revenue, dues, or leads)
+  if (role === 'consultant') {
+    const consultQueue = ptSessions.filter(
+      (s) => s.sessionType === 'Consultation' && s.status === 'Scheduled',
+    );
+    const completedConsults = ptSessions.filter(
+      (s) => s.sessionType === 'Consultation' && s.status === 'Completed',
+    );
+    const flaggedScreenings = assessments.filter(
+      (a) =>
+        members.some((m) => m.id === a.memberId) &&
+        (a.flaggedForReview || a.status === 'Under Review' || a.status === 'Requires Medical Clearance'),
+    );
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+          <div>
+            <p className="text-[12px] text-[#737373]">
+              Consultant workbench · {activeBranchObj?.name ?? 'Assigned studio'} · Nutrition &amp; screening care
+            </p>
+            <h1 className="font-display text-[24px] sm:text-[28px] font-semibold tracking-[-0.025em] text-black">
+              Consultations desk
+            </h1>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('consultations')}
+              className="mainline-btn-primary inline-flex h-10 items-center gap-2 rounded-[12px] px-4 text-[14px] font-medium whitespace-nowrap"
+            >
+              Manage bookings
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('assessments')}
+              className="mainline-btn-outline inline-flex h-10 items-center gap-2 rounded-[12px] px-4 text-[14px] font-medium whitespace-nowrap"
+            >
+              Health screenings
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          <div className="mainline-surface rounded-[16px] p-4 sm:p-5">
+            <p className="text-[12px] font-medium text-[#737373]">Branch clients</p>
+            <p className="font-display mt-2 text-[26px] font-semibold text-black tabular-nums">
+              {activeMembers.length}
+            </p>
+            <p className="mt-1 text-[12px] text-[#24292F]">Eligible for care reviews</p>
+          </div>
+          <div className="mainline-surface rounded-[16px] p-4 sm:p-5">
+            <p className="text-[12px] font-medium text-[#737373]">Upcoming slots</p>
+            <p className="font-display mt-2 text-[26px] font-semibold text-[#2667FF] tabular-nums">
+              {consultQueue.length}
+            </p>
+            <p className="mt-1 text-[12px] text-[#24292F]">Nutrition &amp; physio</p>
+          </div>
+          <div className="mainline-surface rounded-[16px] p-4 sm:p-5">
+            <p className="text-[12px] font-medium text-[#737373]">Completed reviews</p>
+            <p className="font-display mt-2 text-[26px] font-semibold text-[#16A34A] tabular-nums">
+              {completedConsults.length}
+            </p>
+            <p className="mt-1 text-[12px] text-[#24292F]">Logged consultations</p>
+          </div>
+          <div className="mainline-surface rounded-[16px] p-4 sm:p-5">
+            <p className="text-[12px] font-medium text-[#737373]">Flagged screenings</p>
+            <p className="font-display mt-2 text-[26px] font-semibold text-[#D97706] tabular-nums">
+              {flaggedScreenings.length}
+            </p>
+            <p className="mt-1 text-[12px] text-[#24292F]">PAR-Q / Lifestyle follow-up</p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <section className="lg:col-span-6 mainline-surface rounded-[16px] p-5 sm:p-6">
+            <h2 className="font-display text-[18px] font-semibold text-black mb-3">
+              Consultation calendar queue
+            </h2>
+            {consultQueue.length === 0 ? (
+              <p className="text-[13px] text-[#737373] py-4">No pending consultations scheduled.</p>
+            ) : (
+              <div className="divide-y divide-black/[0.06]">
+                {consultQueue.slice(0, 6).map((s) => (
+                  <div key={s.id} className="py-3 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-[14px] font-medium text-black truncate">{s.memberName}</p>
+                      <p className="text-[12px] text-[#737373] tabular-nums">
+                        {s.scheduledDate} · {s.startTime}–{s.endTime} · {s.mode}
+                      </p>
+                    </div>
+                    <span className="text-[12px] font-medium text-[#0550AE] shrink-0">Booked</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="lg:col-span-6 mainline-surface rounded-[16px] p-5 sm:p-6">
+            <h2 className="font-display text-[18px] font-semibold text-black mb-3">
+              Screenings awaiting review
+            </h2>
+            {flaggedScreenings.length === 0 ? (
+              <p className="text-[13px] text-[#737373] py-4">No pending medical clearance reviews.</p>
+            ) : (
+              <div className="divide-y divide-black/[0.06]">
+                {flaggedScreenings.slice(0, 6).map((a) => {
+                  const m = memberById.get(a.memberId);
+                  return (
+                    <div key={a.id} className="py-3 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-[14px] font-medium text-black truncate">
+                          {m?.fullName ?? `Member #${a.memberId}`}
+                        </p>
+                        <p className="text-[12px] text-[#737373]">
+                          {a.assessmentType} v{a.version} · {a.medicalClearanceStatus}
+                        </p>
+                      </div>
+                      {onOpenMemberAssessment && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenMemberAssessment(a.memberId)}
+                          className="mainline-btn-outline h-8 rounded-[8px] px-3 text-[12px] font-medium shrink-0"
+                        >
+                          Open
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+    );
+  }
+
+  // 3) FRONT DESK OPERATIONS CONSOLE (NO executive revenue totals or multi-branch P&L)
+  if (role === 'front_desk') {
+    const newLeadsCount = leads.filter((l) => l.status === 'New').length;
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+          <div>
+            <p className="text-[12px] text-[#737373]">
+              Front desk operations · {activeBranchObj?.name ?? 'Studio desk'} · Sensitive medical details hidden
+            </p>
+            <h1 className="font-display text-[24px] sm:text-[28px] font-semibold tracking-[-0.025em] text-black">
+              Reception desk
+            </h1>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('checkin')}
+              className="mainline-btn-primary inline-flex h-10 items-center gap-2 rounded-[12px] px-4 text-[14px] font-medium whitespace-nowrap"
+            >
+              <QrCode className="h-4 w-4" />
+              Scan member QR
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('members')}
+              className="mainline-btn-outline inline-flex h-10 items-center gap-2 rounded-[12px] px-4 text-[14px] font-medium whitespace-nowrap"
+            >
+              Register member
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          <div className="mainline-surface rounded-[16px] p-4 sm:p-5">
+            <p className="text-[12px] font-medium text-[#737373]">On floor now</p>
+            <p className="font-display mt-2 text-[26px] font-semibold text-[#2667FF] tabular-nums">
+              {liveInside.length}
+            </p>
+            <p className="mt-1 text-[12px] text-[#24292F]">{checkInsToday} check-ins today</p>
+          </div>
+          <div className="mainline-surface rounded-[16px] p-4 sm:p-5">
+            <p className="text-[12px] font-medium text-[#737373]">Expiring / frozen</p>
+            <p className="font-display mt-2 text-[26px] font-semibold text-[#DC2626] tabular-nums">
+              {attentionMembers.length}
+            </p>
+            <p className="mt-1 text-[12px] text-[#24292F]">Follow up on arrival</p>
+          </div>
+          <div className="mainline-surface rounded-[16px] p-4 sm:p-5">
+            <p className="text-[12px] font-medium text-[#737373]">Pending dues</p>
+            <p className="font-display mt-2 text-[26px] font-semibold text-black tabular-nums">
+              {formatInr(totalDue)}
+            </p>
+            <p className="mt-1 text-[12px] text-[#D97706] tabular-nums">
+              {dueInvoicesCount} open invoices
+            </p>
+          </div>
+          <div className="mainline-surface rounded-[16px] p-4 sm:p-5">
+            <p className="text-[12px] font-medium text-[#737373]">Website leads</p>
+            <p className="font-display mt-2 text-[26px] font-semibold text-black tabular-nums">
+              {newLeadsCount}
+            </p>
+            <p className="mt-1 text-[12px] text-[#24292F]">{leads.length} total enquiries</p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <section className="lg:col-span-6 mainline-surface rounded-[16px] p-5 sm:p-6">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="font-display text-[18px] font-semibold text-black">
+                Memberships needing attention
+              </h2>
+              <button
+                type="button"
+                onClick={() => onNavigate('billing')}
+                className="text-[13px] font-medium text-[#0550AE] hover:underline"
+              >
+                Collect dues
+              </button>
+            </div>
+            {attentionMembers.length === 0 ? (
+              <p className="text-[13px] text-[#737373] py-4">No expired or frozen memberships.</p>
+            ) : (
+              <div className="divide-y divide-black/[0.06]">
+                {attentionMembers.slice(0, 6).map((m) => (
+                  <div key={m.id} className="flex items-center justify-between py-3 gap-3">
+                    <div className="min-w-0">
+                      <p className="text-[14px] font-medium text-black truncate">{m.fullName}</p>
+                      <p className="text-[12px] text-[#737373] tabular-nums">
+                        {m.memberCode} · {m.planName} · Ended {m.endDate}
+                      </p>
+                    </div>
+                    <span
+                      className={`text-[12px] font-medium shrink-0 ${
+                        m.status === 'Expired' ? 'text-[#DC2626]' : 'text-[#D97706]'
+                      }`}
+                    >
+                      {m.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="lg:col-span-6 mainline-surface rounded-[16px] p-5 sm:p-6">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="font-display text-[18px] font-semibold text-black">
+                Recent check-ins
+              </h2>
+              <button
+                type="button"
+                onClick={() => onNavigate('checkin')}
+                className="text-[13px] font-medium text-[#0550AE] hover:underline"
+              >
+                Open check-in log
+              </button>
+            </div>
+            <div className="divide-y divide-black/[0.06]">
+              {attendance.slice(0, 6).map((rec) => (
+                <div key={rec.id} className="flex items-center justify-between py-3 gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[14px] font-medium text-black truncate">{rec.memberName}</p>
+                    <p className="text-[12px] text-[#737373] tabular-nums">
+                      {rec.memberCode} · {branchNameById.get(rec.branchId) ?? 'Studio'} · {rec.method}
+                    </p>
+                  </div>
+                  <span className="text-[12px] font-medium text-[#16A34A] shrink-0">
+                    {rec.checkOutAt ? 'Checked out' : 'On floor'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+      </div>
+    );
+  }
+
+  // 4) EXECUTIVE OVERVIEW (Super Admin, Gym Owner, Branch Manager)
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
           <p className="text-[12px] text-[#737373]">
-            {tenant.name} · {tenant.domain} · GST {tenant.gstRate}% ({tenant.gstNumber})
+            {tenant.name}
+            {activeBranchObj ? ` · ${activeBranchObj.name}` : ` · ${branches.length} branches`} · GST{' '}
+            {tenant.gstRate}% ({tenant.gstNumber})
           </p>
           <h1 className="font-display text-[24px] sm:text-[28px] font-semibold tracking-[-0.025em] text-black">
-            Operations overview
+            {role === 'branch_manager' ? 'Branch operations overview' : 'Executive operations overview'}
           </h1>
         </div>
         <div className="flex items-center gap-2">
@@ -134,7 +596,7 @@ export function PortalOverviewView({
             {liveInside.length}
           </p>
           <p className="mt-1 text-[12px] text-[#24292F] tabular-nums">
-            Across {branches.length} open branches
+            {checkInsToday} check-ins today
           </p>
         </div>
 
@@ -202,13 +664,13 @@ export function PortalOverviewView({
             <h2 className="font-display text-[18px] font-semibold tracking-[-0.025em] text-black">
               7-day studio footfall
             </h2>
-            <span className="text-[12px] text-[#737373]">Peak window: 06:30–09:00 IST</span>
+            <span className="text-[12px] text-[#737373]">Last 7 days (IST)</span>
           </div>
           <div className="grid grid-cols-7 gap-2 items-end h-36 pt-4">
             {weeklyFootfall.map((item) => {
               const heightPct = Math.round((item.visits / maxVisits) * 100);
               return (
-                <div key={item.day} className="flex flex-col items-center gap-1.5 h-full justify-end">
+                <div key={item.dateKey} className="flex flex-col items-center gap-1.5 h-full justify-end">
                   <span className="font-mono text-[11px] text-[#737373] tabular-nums">
                     {item.visits}
                   </span>
@@ -285,7 +747,7 @@ export function PortalOverviewView({
           <div className="divide-y divide-black/[0.06]">
             {attendance.slice(0, 5).map((rec) => {
               const checkInBranchName = branchNameById.get(rec.branchId) ?? 'Studio';
-              const homeBranchId = memberHomeBranchById.get(rec.memberId);
+              const homeBranchId = memberById.get(rec.memberId)?.branchId;
               const isVisiting =
                 homeBranchId !== undefined && homeBranchId !== rec.branchId;
               return (
@@ -317,6 +779,7 @@ interface CheckInProps {
   allInvoices: InvoiceRecord[];
   attendance: AttendanceRecordItem[];
   canOverride: boolean;
+  canViewDues?: boolean;
   onCheckIn: (params: {
     memberId: number;
     branchId: number;
@@ -333,6 +796,7 @@ export function PortalCheckInView({
   allInvoices,
   attendance,
   canOverride,
+  canViewDues = true,
   onCheckIn,
   onCheckOut,
 }: CheckInProps) {
@@ -451,13 +915,14 @@ export function PortalCheckInView({
           if (crossBranch.isVisitingBranch) {
             setFeedback({
               tone: 'success',
-              message: `${member.fullName} checked in at ${deskBranchName} (Visiting from ${homeBranchName}) · Same-day PT program access unlocked under membership.${dues > 0 ? ` · Due ${formatInr(dues)}` : ''}`,
+              message: `${member.fullName} checked in at ${deskBranchName} (Visiting from ${homeBranchName}) · Same-day PT program access unlocked under membership.${canViewDues && dues > 0 ? ` · Due ${formatInr(dues)}` : ''}`,
             });
           } else {
+            const safeWarning = !canViewDues && res.warning?.startsWith('Balance due:') ? '' : res.warning;
             setFeedback({
-              tone: res.warning ? 'warning' : 'success',
-              message: res.warning
-                ? `${member.fullName} checked in at ${deskBranchName} — ${res.warning}`
+              tone: safeWarning ? 'warning' : 'success',
+              message: safeWarning
+                ? `${member.fullName} checked in at ${deskBranchName} — ${safeWarning}`
                 : `${member.fullName} (${member.memberCode}) checked in at ${deskBranchName} via ${method}.`,
             });
           }
@@ -466,7 +931,7 @@ export function PortalCheckInView({
         setBusyId(null);
       }
     },
-    [branchById, canOverride, deskBranchId, deskBranchName, duesByMember, liveInside, onCheckIn],
+    [branchById, canOverride, canViewDues, deskBranchId, deskBranchName, duesByMember, liveInside, onCheckIn],
   );
 
   const handleDecodedQr = useCallback(
@@ -667,7 +1132,7 @@ export function PortalCheckInView({
                         </span>
                       ) : null}
                       {' '}· {member.planName}
-                      {dues > 0 ? ` · Due ${formatInr(dues)}` : ''}
+                      {canViewDues && dues > 0 ? ` · Due ${formatInr(dues)}` : ''}
                     </p>
                   </div>
 

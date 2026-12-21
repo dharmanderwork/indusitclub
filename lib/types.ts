@@ -27,6 +27,7 @@ export type PortalSection =
   | 'consultations'
   | 'branches'
   | 'reports'
+  | 'team'
   | 'tenants'
   | 'member_home';
 
@@ -352,6 +353,17 @@ export interface FitnessTestSnapshotRecord {
   recordedAt: string;
 }
 
+export interface StaffUserRecord {
+  id: number;
+  tenantId: number;
+  branchId: number | null;
+  name: string;
+  email: string;
+  phone: string;
+  role: UserRole;
+  createdAt: string;
+}
+
 export interface WorkspaceBundle {
   tenants: TenantRecord[];
   activeTenantId: number;
@@ -371,4 +383,5 @@ export interface WorkspaceBundle {
   parqResponses: ParqResponseRecord[];
   parqReviews: ParqReviewRecord[];
   fitnessTestSnapshots: FitnessTestSnapshotRecord[];
+  users?: StaffUserRecord[];
 }

@@ -21,6 +21,7 @@ interface PtConsultProps {
   ptPurchases: PtPurchaseRecord[];
   ptSessions: PtSessionRecord[];
   isMemberView?: boolean;
+  canViewCommission?: boolean;
   currentMember?: MemberRecord;
   todayVisitingBranchId?: number | null;
   onScheduleSession: (payload: {
@@ -51,6 +52,7 @@ export function PortalPtAndConsultationsView({
   ptPurchases,
   ptSessions,
   isMemberView = false,
+  canViewCommission = true,
   currentMember,
   todayVisitingBranchId = null,
   onScheduleSession,
@@ -64,10 +66,10 @@ export function PortalPtAndConsultationsView({
 
   const homeBranch = useMemo(
     () =>
-      currentMember
+      isMemberView && currentMember
         ? branches.find((b) => b.id === currentMember.branchId) ?? branches[0]
         : branches[0],
-    [branches, currentMember],
+    [branches, currentMember, isMemberView],
   );
   const visitingBranch = useMemo(
     () =>
@@ -566,7 +568,9 @@ export function PortalPtAndConsultationsView({
               : 'Available coaches at your studio'
             : isConsult
               ? 'Consultants & fees'
-              : 'Trainer workload, retention & commission'}
+              : canViewCommission
+                ? 'Trainer workload, retention & commission'
+                : 'Trainer workload & retention'}
         </h2>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 tabular-nums">
           {staffList.map((t) => (
@@ -589,7 +593,9 @@ export function PortalPtAndConsultationsView({
                     ? formatInr(t.consultationFeeInr)
                     : isMemberView
                       ? 'Included in PT'
-                      : `${t.commissionPct}% comm.`}
+                      : canViewCommission
+                        ? `${t.commissionPct}% comm.`
+                        : `${t.retentionPct}% retention`}
                 </span>
               </div>
             </div>

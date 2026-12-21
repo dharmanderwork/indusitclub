@@ -54,7 +54,7 @@ export async function POST(req: Request) {
     if (
       user.branchId &&
       action !== 'check_in' &&
-      (role === 'branch_manager' || role === 'trainer' || role === 'consultant')
+      (role === 'branch_manager' || role === 'front_desk' || role === 'trainer' || role === 'consultant')
     ) {
       sanitizedPayload.branchId = user.branchId;
     }
@@ -92,7 +92,7 @@ export async function POST(req: Request) {
     }
 
     const result = await executeWorkspaceMutation(
-      { email: user.email, role },
+      { email: user.email, role, branchId: user.branchId ?? null },
       targetTenantId,
       action,
       sanitizedPayload,

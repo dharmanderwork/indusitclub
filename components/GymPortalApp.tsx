@@ -18,6 +18,8 @@ import {
   applyPaymentOrRefund,
   calculateGstInvoice,
   calculateMembershipEndDate,
+  canAssignTargetRole,
+  canPerformAction,
   deductPtSession,
   evaluateCheckInEligibility,
   evaluateCrossBranchCheckIn,
@@ -39,6 +41,7 @@ import {
   PortalTenantsView,
 } from './PortalBranchesReportsTenants';
 import PortalAssessmentsView from './assessments/PortalAssessmentsView';
+import { PortalTeamView } from './PortalTeamView';
 import {
   calculateNextReassessmentDate,
   evaluateParqSubmission,
@@ -53,19 +56,25 @@ interface ConfiguredClientInfo {
 
 interface GymPortalAppProps {
   configuredClient: ConfiguredClientInfo;
+  demoPreviewEnabled?: boolean;
 }
 
-export function GymPortalApp({ configuredClient }: GymPortalAppProps) {
+export function GymPortalApp({
+  configuredClient,
+  demoPreviewEnabled = false,
+}: GymPortalAppProps) {
   const searchParams = useSearchParams();
   const autostart = searchParams.get('autostart') === '1';
   const modeParam = searchParams.get('mode');
   const startAsAdmin = autostart || modeParam === 'admin';
   const startAsMember = modeParam === 'member';
+  const effectiveStartAsAdmin = demoPreviewEnabled && startAsAdmin;
+  const effectiveStartAsMember = demoPreviewEnabled && startAsMember;
 
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [previewMode, setPreviewMode] = useState<'none' | 'member' | 'admin'>(
-    startAsAdmin ? 'admin' : startAsMember ? 'member' : 'none',
+    effectiveStartAsAdmin ? 'admin' : effectiveStartAsMember ? 'member' : 'none',
   );
   const [authError, setAuthError] = useState('');
 
@@ -74,14 +83,15 @@ export function GymPortalApp({ configuredClient }: GymPortalAppProps) {
   const [loadError, setLoadError] = useState('');
 
   const [serverRole, setServerRole] = useState<UserRole | null>(null);
-  const [role, setRole] = useState<UserRole>(startAsMember ? 'member' : 'super_admin');
+  const [role, setRole] = useState<UserRole>(effectiveStartAsMember ? 'member' : 'super_admin');
   const [activeSection, setActiveSection] = useState<PortalSection>(
-    startAsMember ? 'member_home' : 'overview',
+    effectiveStartAsMember ? 'member_home' : 'overview',
   );
   const [selectedBranchId, setSelectedBranchId] = useState<number | 'all'>('all');
   const [focusedMemberId, setFocusedMemberId] = useState<number | null>(null);
   const [assessmentBusy, setAssessmentBusy] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
+  const [todayIst] = useState(() => toIstDateKey(new Date().toISOString()));
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
@@ -101,21 +111,30 @@ export function GymPortalApp({ configuredClient }: GymPortalAppProps) {
       user: User | null,
       inPreview: 'none' | 'member' | 'admin',
       tenantId?: number,
-    ): Promise<{ bundle?: WorkspaceBundle; userRole?: UserRole; error?: string }> => {
+    ): Promise<{
+      bundle?: WorkspaceBundle;
+      userRole?: UserRole;
+      userBranchId?: number | null;
+      error?: string;
+    }> => {
       if (user) {
         const url = tenantId ? `/api/workspace?tenantId=${tenantId}` : '/api/workspace';
         const res = await authFetch(url);
         const data = (await res.json()) as {
-          user?: { role: UserRole };
+          user?: { role: UserRole; branchId?: number | null };
           bundle?: WorkspaceBundle;
           error?: string;
         };
         if (!res.ok || !data.bundle) {
           return { error: data.error ?? 'Failed to load authenticated workspace.' };
         }
-        return { bundle: data.bundle, userRole: data.user?.role ?? 'member' };
+        return {
+          bundle: data.bundle,
+          userRole: data.user?.role ?? 'member',
+          userBranchId: data.user?.branchId ?? null,
+        };
       }
-      if (inPreview !== 'none') {
+      if (inPreview !== 'none' && demoPreviewEnabled) {
         const effectiveTenantId = inPreview === 'member' ? configuredClient.id : tenantId;
         const url = effectiveTenantId
           ? `/api/public/site?preview=1&tenantId=${effectiveTenantId}`
@@ -128,11 +147,12 @@ export function GymPortalApp({ configuredClient }: GymPortalAppProps) {
         return {
           bundle: data.bundle,
           userRole: inPreview === 'member' ? 'member' : 'super_admin',
+          userBranchId: null,
         };
       }
       return {};
     },
-    [configuredClient.id],
+    [configuredClient.id, demoPreviewEnabled],
   );
 
   const loadWorkspace = useCallback(
@@ -145,7 +165,12 @@ export function GymPortalApp({ configuredClient }: GymPortalAppProps) {
           setLoadError(result.error);
         } else if (result.bundle) {
           setBundle(result.bundle);
-          setSelectedBranchId('all');
+          const resolvedRole = result.userRole ?? role;
+          if (firebaseUser && ROLE_META[resolvedRole].isBranchLocked) {
+            setSelectedBranchId(result.userBranchId ?? result.bundle.branches[0]?.id ?? 'all');
+          } else {
+            setSelectedBranchId('all');
+          }
           if (result.userRole && firebaseUser) {
             setServerRole(result.userRole);
             setRole(result.userRole);
@@ -160,7 +185,7 @@ export function GymPortalApp({ configuredClient }: GymPortalAppProps) {
         setLoading(false);
       }
     },
-    [firebaseUser, previewMode, fetchWorkspaceBundle],
+    [firebaseUser, previewMode, fetchWorkspaceBundle, role],
   );
 
   useEffect(() => {
@@ -174,7 +199,11 @@ export function GymPortalApp({ configuredClient }: GymPortalAppProps) {
         } else if (result.bundle) {
           setBundle(result.bundle);
           setLoadError('');
-          setSelectedBranchId('all');
+          if (result.userRole && firebaseUser && ROLE_META[result.userRole].isBranchLocked) {
+            setSelectedBranchId(result.userBranchId ?? result.bundle.branches[0]?.id ?? 'all');
+          } else {
+            setSelectedBranchId('all');
+          }
           if (result.userRole) {
             if (firebaseUser) setServerRole(result.userRole);
             setRole(result.userRole);
@@ -255,8 +284,40 @@ export function GymPortalApp({ configuredClient }: GymPortalAppProps) {
     }
 
     // Interactive Preview Mode -> deterministic client-side state mirror using identical SRS pure rules
+    if (!canPerformAction(role, action)) {
+      return { ok: false, error: `Action not permitted for ${ROLE_META[role].label}.` };
+    }
     const tenant = bundle.tenants.find((t) => t.id === bundle.activeTenantId) ?? bundle.tenants[0];
     const nowIso = new Date().toISOString();
+
+    if (action === 'update_user_role') {
+      if (!ROLE_META[role].canManageTeam) {
+        return { ok: false, error: 'Only admins can update staff roles and branch access.' };
+      }
+      const userId = Number(payload.userId);
+      const nextRole = String(payload.role ?? 'member') as UserRole;
+      const rawBranchId = payload.branchId;
+      const nextBranchId =
+        rawBranchId === null || rawBranchId === '' || rawBranchId === undefined
+          ? null
+          : Number(rawBranchId);
+      const currentUsers = bundle.users ?? [];
+      const target = currentUsers.find((u) => u.id === userId);
+      if (!target) return { ok: false, error: 'User account not found.' };
+      if (!canAssignTargetRole(role, nextRole, target.role)) {
+        return { ok: false, error: 'Insufficient privileges to assign this role.' };
+      }
+      if (nextBranchId !== null && !bundle.branches.some((b) => b.id === nextBranchId)) {
+        return { ok: false, error: 'Selected branch does not belong to this club.' };
+      }
+      setBundle({
+        ...bundle,
+        users: currentUsers.map((u) =>
+          u.id === userId ? { ...u, role: nextRole, branchId: nextBranchId } : u,
+        ),
+      });
+      return { ok: true };
+    }
 
     if (action === 'register_member') {
       const fullName = String(payload.fullName ?? '').trim();
@@ -975,19 +1036,22 @@ export function GymPortalApp({ configuredClient }: GymPortalAppProps) {
 
   const todayVisitingBranchId = useMemo(() => {
     if (!bundle || !currentMember) return null;
-    const todayIst = toIstDateKey(new Date().toISOString());
     return getSameDayVisitingBranchId(
       bundle.attendance,
       currentMember.id,
       currentMember.branchId,
       todayIst,
     );
-  }, [bundle, currentMember]);
+  }, [bundle, currentMember, todayIst]);
 
   const todayVisitingBranch = useMemo(() => {
     if (!bundle || !todayVisitingBranchId) return undefined;
     return bundle.branches.find((b) => b.id === todayVisitingBranchId);
   }, [bundle, todayVisitingBranchId]);
+
+  const roleMeta = ROLE_META[role];
+  const canSeeFinancialData =
+    roleMeta.canManageBilling || roleMeta.canViewReports || isMemberRole;
 
   const scopedMembers = useMemo(
     () =>
@@ -996,6 +1060,11 @@ export function GymPortalApp({ configuredClient }: GymPortalAppProps) {
         : [],
     [bundle, selectedBranchId],
   );
+  const visibleScopedMembers = useMemo(() => {
+    if (roleMeta.canAccessSensitiveAssessments) return scopedMembers;
+    return scopedMembers.map((m) => ({ ...m, healthNotes: '' }));
+  }, [scopedMembers, roleMeta.canAccessSensitiveAssessments]);
+
   const scopedInvoices = useMemo(
     () =>
       bundle
@@ -1003,6 +1072,11 @@ export function GymPortalApp({ configuredClient }: GymPortalAppProps) {
         : [],
     [bundle, selectedBranchId],
   );
+  const visibleScopedInvoices = useMemo(
+    () => (canSeeFinancialData ? scopedInvoices : []),
+    [canSeeFinancialData, scopedInvoices],
+  );
+
   const scopedPayments = useMemo(
     () =>
       bundle
@@ -1010,6 +1084,11 @@ export function GymPortalApp({ configuredClient }: GymPortalAppProps) {
         : [],
     [bundle, selectedBranchId],
   );
+  const visibleScopedPayments = useMemo(
+    () => (canSeeFinancialData ? scopedPayments : []),
+    [canSeeFinancialData, scopedPayments],
+  );
+
   const scopedAttendance = useMemo(
     () =>
       bundle
@@ -1024,6 +1103,81 @@ export function GymPortalApp({ configuredClient }: GymPortalAppProps) {
         : [],
     [bundle, selectedBranchId],
   );
+
+  const visibleScopedMemberIds = useMemo(
+    () => new Set(visibleScopedMembers.map((m) => m.id)),
+    [visibleScopedMembers],
+  );
+
+  const visibleScopedPtPurchases = useMemo(
+    () =>
+      bundle
+        ? bundle.ptPurchases.filter(
+            (p) => p.tenantId === bundle.activeTenantId && visibleScopedMemberIds.has(p.memberId),
+          )
+        : [],
+    [bundle, visibleScopedMemberIds],
+  );
+
+  const scopedLeads = useMemo(() => {
+    if (!bundle || !roleMeta.canViewLeads) return [];
+    return scopeRecordsByTenantAndBranch(bundle.leads, bundle.activeTenantId, selectedBranchId);
+  }, [bundle, roleMeta.canViewLeads, selectedBranchId]);
+
+  const scopedAssessments = useMemo(() => {
+    if (!bundle) return [];
+    const base = scopeRecordsByTenantAndBranch(
+      bundle.assessments,
+      bundle.activeTenantId,
+      selectedBranchId,
+    );
+    if (roleMeta.canAccessSensitiveAssessments) return base;
+    return base.map((a) => ({
+      ...a,
+      payloadJson: '{}',
+      trainerNotes: '',
+      notes: '',
+      clientSignature: '',
+      witnessSignature: '',
+      trainerSignature: '',
+      isRedacted: true,
+    }));
+  }, [bundle, selectedBranchId, roleMeta.canAccessSensitiveAssessments]);
+
+  const scopedParqResponses = useMemo(() => {
+    if (!bundle || !roleMeta.canAccessSensitiveAssessments) return [];
+    return bundle.parqResponses.filter(
+      (r) => r.tenantId === bundle.activeTenantId && visibleScopedMemberIds.has(r.memberId),
+    );
+  }, [bundle, roleMeta.canAccessSensitiveAssessments, visibleScopedMemberIds]);
+
+  const scopedParqReviews = useMemo(() => {
+    if (!bundle || !roleMeta.canAccessSensitiveAssessments) return [];
+    return bundle.parqReviews.filter(
+      (r) => r.tenantId === bundle.activeTenantId && visibleScopedMemberIds.has(r.memberId),
+    );
+  }, [bundle, roleMeta.canAccessSensitiveAssessments, visibleScopedMemberIds]);
+
+  const scopedFitnessSnapshots = useMemo(() => {
+    if (!bundle || !roleMeta.canAccessSensitiveAssessments) return [];
+    return scopeRecordsByTenantAndBranch(
+      bundle.fitnessTestSnapshots,
+      bundle.activeTenantId,
+      selectedBranchId,
+    );
+  }, [bundle, roleMeta.canAccessSensitiveAssessments, selectedBranchId]);
+
+  const scopedTrainers = useMemo(() => {
+    if (!bundle) return [];
+    if (roleMeta.canViewCommission) return bundle.trainers;
+    return bundle.trainers.map((t) => ({ ...t, commissionPct: 0 }));
+  }, [bundle, roleMeta.canViewCommission]);
+
+  const scopedTeamUsers = useMemo(() => {
+    if (!bundle || !roleMeta.canViewTeam || !bundle.users) return [];
+    if (!roleMeta.isBranchLocked || selectedBranchId === 'all') return bundle.users;
+    return bundle.users.filter((u) => u.branchId === selectedBranchId);
+  }, [bundle, roleMeta.canViewTeam, roleMeta.isBranchLocked, selectedBranchId]);
 
   // Strict member-level privacy scoping for Member role (both live & interactive preview)
   const memberOwnInvoices = useMemo(
@@ -1116,18 +1270,20 @@ export function GymPortalApp({ configuredClient }: GymPortalAppProps) {
                 Sign in with Google
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setRole('member');
-                  setActiveSection('member_home');
-                  setPreviewMode('member');
-                }}
-                className="mainline-btn-outline flex h-11 w-full items-center justify-center gap-2 rounded-[12px] text-[14px] font-medium"
-              >
-                Preview {configuredClient.name} Member App
-                <ArrowRight className="h-4 w-4" />
-              </button>
+              {demoPreviewEnabled && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRole('member');
+                    setActiveSection('member_home');
+                    setPreviewMode('member');
+                  }}
+                  className="mainline-btn-outline flex h-11 w-full items-center justify-center gap-2 rounded-[12px] text-[14px] font-medium"
+                >
+                  Preview {configuredClient.name} Member App
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+              )}
             </div>
 
             <div className="border-t border-black/[0.08] pt-4 text-[12px] text-[#737373] space-y-2.5">
@@ -1135,20 +1291,27 @@ export function GymPortalApp({ configuredClient }: GymPortalAppProps) {
                 <Smartphone className="h-4 w-4 text-[#2667FF]" />
                 All member sign-ins belong strictly to {configuredClient.name}
               </p>
-              <div className="flex items-center justify-between pt-1">
-                <span>Club staff or Super Admin?</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRole('super_admin');
-                    setActiveSection('overview');
-                    setPreviewMode('admin');
-                  }}
-                  className="font-medium text-[#0550AE] hover:underline"
-                >
-                  Open Super Admin Demo
-                </button>
-              </div>
+              {demoPreviewEnabled ? (
+                <div className="flex items-center justify-between pt-1">
+                  <span>Club staff or Super Admin?</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRole('super_admin');
+                      setActiveSection('overview');
+                      setPreviewMode('admin');
+                    }}
+                    className="font-medium text-[#0550AE] hover:underline"
+                  >
+                    Open Super Admin Demo
+                  </button>
+                </div>
+              ) : (
+                <p className="text-[12px] text-[#737373]">
+                  Staff roles and branch access are assigned by your club admin after first Google
+                  sign-in.
+                </p>
+              )}
             </div>
           </div>
         </main>
@@ -1184,7 +1347,10 @@ export function GymPortalApp({ configuredClient }: GymPortalAppProps) {
     );
   }
 
-  const roleMeta = ROLE_META[role];
+  const getSectionLabel = (sectionId: PortalSection) =>
+    sectionId === 'members' && !roleMeta.canViewLeads
+      ? 'Members'
+      : SECTION_LABELS[sectionId].label;
 
   return (
     <div className="min-h-screen bg-[#FAFAFA] text-black flex">
@@ -1238,7 +1404,7 @@ export function GymPortalApp({ configuredClient }: GymPortalAppProps) {
                 }`}
               >
                 <Icon className="h-4 w-4 shrink-0" />
-                <span className="truncate">{item.label}</span>
+                <span className="truncate">{getSectionLabel(sectionId)}</span>
               </button>
             );
           })}
@@ -1265,7 +1431,9 @@ export function GymPortalApp({ configuredClient }: GymPortalAppProps) {
             </div>
           ) : (
             <div className="text-[12px] text-[#737373]">
-              <p className="font-medium text-black">{activeTenant.name} Member</p>
+              <p className="font-medium text-black">
+                {activeTenant.name} · {roleMeta.shortLabel}
+              </p>
               <p className="truncate">{firebaseUser?.email ?? activeTenant.domain}</p>
             </div>
           )}
@@ -1307,7 +1475,7 @@ export function GymPortalApp({ configuredClient }: GymPortalAppProps) {
             <Building2 className="h-4 w-4 text-[#2667FF] shrink-0" />
             <span className="font-medium text-black whitespace-nowrap">{activeTenant.name}</span>
             <span className="text-[#737373]">/</span>
-            <span className="truncate">{SECTION_LABELS[activeSection].label}</span>
+            <span className="truncate">{getSectionLabel(activeSection)}</span>
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
@@ -1399,14 +1567,22 @@ export function GymPortalApp({ configuredClient }: GymPortalAppProps) {
         <main className="flex-1 mx-auto w-full max-w-[1146px] px-4 sm:px-6 pt-5 sm:pt-6 pb-28 md:pb-10">
           {activeSection === 'overview' && (
             <PortalOverviewView
+              role={role}
               tenant={activeTenant}
               branches={bundle.branches}
-              members={scopedMembers}
-              allMembers={bundle.members}
-              invoices={scopedInvoices}
+              activeBranchId={selectedBranchId}
+              members={visibleScopedMembers}
+              allMembers={roleMeta.canAccessSensitiveAssessments ? bundle.members : bundle.members.map((m) => ({ ...m, healthNotes: '' }))}
+              invoices={visibleScopedInvoices}
               attendance={scopedAttendance}
               ptSessions={scopedSessions}
+              assessments={scopedAssessments}
+              leads={scopedLeads}
               onNavigate={setActiveSection}
+              onOpenMemberAssessment={(memberId) => {
+                setFocusedMemberId(memberId);
+                setActiveSection('assessments');
+              }}
             />
           )}
 
@@ -1414,10 +1590,11 @@ export function GymPortalApp({ configuredClient }: GymPortalAppProps) {
             <PortalCheckInView
               branches={bundle.branches}
               activeBranchFilter={selectedBranchId}
-              allMembers={bundle.members}
-              allInvoices={bundle.invoices}
+              allMembers={roleMeta.canAccessSensitiveAssessments ? bundle.members : bundle.members.map((m) => ({ ...m, healthNotes: '' }))}
+              allInvoices={canSeeFinancialData ? bundle.invoices : []}
               attendance={scopedAttendance}
               canOverride={roleMeta.canOverrideCheckIn}
+              canViewDues={roleMeta.canManageBilling}
               onCheckIn={(p) => runAction('check_in', p)}
               onCheckOut={async (attendanceId) => {
                 await runAction('check_out', { attendanceId });
@@ -1443,11 +1620,16 @@ export function GymPortalApp({ configuredClient }: GymPortalAppProps) {
               tenant={activeTenant}
               branches={bundle.branches}
               plans={bundle.plans}
-              members={scopedMembers}
-              leads={bundle.leads}
-              invoices={scopedInvoices}
-              assessments={bundle.assessments}
+              members={visibleScopedMembers}
+              leads={scopedLeads}
+              invoices={visibleScopedInvoices}
+              assessments={scopedAssessments}
               canAccessSensitiveAssessments={roleMeta.canAccessSensitiveAssessments}
+              canRegisterMember={roleMeta.canRegisterMember}
+              canFreezeOrRenew={roleMeta.canFreezeOrRenew}
+              canViewLeads={roleMeta.canViewLeads}
+              canExportData={roleMeta.canExportData}
+              canViewBillingSummary={canSeeFinancialData}
               onOpenAssessments={(memberId) => {
                 setFocusedMemberId(memberId);
                 setActiveSection('assessments');
@@ -1462,29 +1644,29 @@ export function GymPortalApp({ configuredClient }: GymPortalAppProps) {
               role={role}
               actorName={firebaseUser?.displayName || ROLE_META[role].label}
               gymName={activeTenant.name}
-              members={isMemberRole && currentMember ? [currentMember] : scopedMembers}
+              members={isMemberRole && currentMember ? [currentMember] : visibleScopedMembers}
               branches={bundle.branches}
-              trainers={bundle.trainers}
-              ptPurchases={isMemberRole ? memberOwnPtPurchases : bundle.ptPurchases}
+              trainers={scopedTrainers}
+              ptPurchases={isMemberRole ? memberOwnPtPurchases : visibleScopedPtPurchases}
               assessments={
                 isMemberRole && currentMember
                   ? bundle.assessments.filter((a) => a.memberId === currentMember.id)
-                  : bundle.assessments
+                  : scopedAssessments
               }
               parqResponses={
                 isMemberRole && currentMember
                   ? bundle.parqResponses.filter((r) => r.memberId === currentMember.id)
-                  : bundle.parqResponses
+                  : scopedParqResponses
               }
               parqReviews={
                 isMemberRole && currentMember
                   ? bundle.parqReviews.filter((r) => r.memberId === currentMember.id)
-                  : bundle.parqReviews
+                  : scopedParqReviews
               }
               fitnessSnapshots={
                 isMemberRole && currentMember
                   ? bundle.fitnessTestSnapshots.filter((s) => s.memberId === currentMember.id)
-                  : bundle.fitnessTestSnapshots
+                  : scopedFitnessSnapshots
               }
               focusedMemberId={
                 isMemberRole && currentMember ? currentMember.id : focusedMemberId
@@ -1508,8 +1690,8 @@ export function GymPortalApp({ configuredClient }: GymPortalAppProps) {
           {activeSection === 'billing' && (
             <PortalBillingView
               tenant={activeTenant}
-              invoices={isMemberRole ? memberOwnInvoices : scopedInvoices}
-              payments={isMemberRole ? memberOwnPayments : scopedPayments}
+              invoices={isMemberRole ? memberOwnInvoices : visibleScopedInvoices}
+              payments={isMemberRole ? memberOwnPayments : visibleScopedPayments}
               canApproveHighRefund={!isMemberRole && roleMeta.canApproveHighRefund}
               isMemberView={isMemberRole}
               memberName={currentMember?.fullName}
@@ -1522,12 +1704,13 @@ export function GymPortalApp({ configuredClient }: GymPortalAppProps) {
             <PortalPtAndConsultationsView
               modeView={activeSection === 'consultations' ? 'consultations' : 'pt'}
               branches={bundle.branches}
-              members={isMemberRole && currentMember ? [currentMember] : scopedMembers}
-              trainers={bundle.trainers}
+              members={isMemberRole && currentMember ? [currentMember] : visibleScopedMembers}
+              trainers={scopedTrainers}
               ptPackages={bundle.ptPackages}
-              ptPurchases={isMemberRole ? memberOwnPtPurchases : bundle.ptPurchases}
+              ptPurchases={isMemberRole ? memberOwnPtPurchases : visibleScopedPtPurchases}
               ptSessions={isMemberRole ? memberOwnPtSessions : scopedSessions}
               isMemberView={isMemberRole}
+              canViewCommission={roleMeta.canViewCommission}
               currentMember={currentMember}
               todayVisitingBranchId={todayVisitingBranchId}
               onScheduleSession={(p) => runAction('schedule_pt_session', p)}
@@ -1545,14 +1728,25 @@ export function GymPortalApp({ configuredClient }: GymPortalAppProps) {
             />
           )}
 
+          {activeSection === 'team' && (
+            <PortalTeamView
+              tenant={activeTenant}
+              actorRole={role}
+              users={scopedTeamUsers}
+              branches={bundle.branches}
+              canManageTeam={roleMeta.canManageTeam}
+              onUpdateUserRole={(p) => runAction('update_user_role', p)}
+            />
+          )}
+
           {activeSection === 'reports' && (
             <PortalReportsView
               tenant={activeTenant}
               branches={bundle.branches}
-              members={scopedMembers}
-              invoices={scopedInvoices}
-              payments={scopedPayments}
-              trainers={bundle.trainers}
+              members={visibleScopedMembers}
+              invoices={visibleScopedInvoices}
+              payments={visibleScopedPayments}
+              trainers={scopedTrainers}
             />
           )}
 

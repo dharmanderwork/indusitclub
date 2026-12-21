@@ -4,7 +4,9 @@ import {
   applyPaymentOrRefund,
   calculateGstInvoice,
   calculateMembershipEndDate,
+  canAssignTargetRole,
   canCancelWithNotice,
+  canPerformAction,
   deductPtSession,
   evaluateCheckInEligibility,
   evaluateCrossBranchCheckIn,
@@ -12,8 +14,10 @@ import {
   formatInvoiceNumber,
   getSameDayVisitingBranchId,
   hasBookingConflict,
+  isBranchOwnershipAllowed,
   isSectionAllowedForRole,
   resolveMemberByQrOrQuery,
+  ROLE_META,
   scopeRecordsByTenantAndBranch,
   toIstDateKey,
 } from './gym-rules';
@@ -191,4 +195,81 @@ test('QR scanner resolution and cross-branch check-in unlock same-day visiting P
   assert.equal(getSameDayVisitingBranchId(attendanceLog, 1, 10, '2026-12-14'), 11);
   assert.equal(getSameDayVisitingBranchId(attendanceLog, 1, 10, '2026-12-15'), null);
 });
+
+test('role-based access flags, team management allowlist, and branch ownership checks stay strictly enforced', () => {
+  // Trainer & consultant must never see financial, lead, export, commission, or team management controls
+  for (const r of ['trainer', 'consultant'] as const) {
+    assert.equal(ROLE_META[r].canManageBilling, false);
+    assert.equal(ROLE_META[r].canRegisterMember, false);
+    assert.equal(ROLE_META[r].canFreezeOrRenew, false);
+    assert.equal(ROLE_META[r].canViewLeads, false);
+    assert.equal(ROLE_META[r].canExportData, false);
+    assert.equal(ROLE_META[r].canViewCommission, false);
+    assert.equal(ROLE_META[r].canManageTeam, false);
+    assert.equal(ROLE_META[r].canViewTeam, false);
+    assert.equal(ROLE_META[r].isBranchLocked, true);
+    assert.equal(canPerformAction(r, 'register_member'), false);
+    assert.equal(canPerformAction(r, 'record_payment'), false);
+    assert.equal(canPerformAction(r, 'update_user_role'), false);
+  }
+
+  // Front desk can manage desk ops & dues, but cannot see sensitive assessments, exports, commissions, or team management
+  assert.equal(ROLE_META.front_desk.canManageBilling, true);
+  assert.equal(ROLE_META.front_desk.canRegisterMember, true);
+  assert.equal(ROLE_META.front_desk.canFreezeOrRenew, true);
+  assert.equal(ROLE_META.front_desk.canAccessSensitiveAssessments, false);
+  assert.equal(ROLE_META.front_desk.canExportData, false);
+  assert.equal(ROLE_META.front_desk.canViewCommission, false);
+  assert.equal(ROLE_META.front_desk.canManageTeam, false);
+  assert.equal(ROLE_META.front_desk.isBranchLocked, true);
+
+  // Branch manager can view own branch team, but cannot edit roles
+  assert.equal(ROLE_META.branch_manager.canViewTeam, true);
+  assert.equal(ROLE_META.branch_manager.canManageTeam, false);
+  assert.equal(canPerformAction('branch_manager', 'update_user_role'), false);
+  assert.equal(ROLE_META.branch_manager.isBranchLocked, true);
+
+  // Gym owner & super admin can manage team; only super admin can touch super_admin accounts or multi-tenant controls
+  assert.equal(canPerformAction('gym_owner', 'update_user_role'), true);
+  assert.equal(canPerformAction('super_admin', 'update_user_role'), true);
+  assert.equal(canAssignTargetRole('gym_owner', 'trainer', 'member'), true);
+  assert.equal(canAssignTargetRole('gym_owner', 'super_admin', 'member'), false);
+  assert.equal(canAssignTargetRole('gym_owner', 'gym_owner', 'super_admin'), false);
+  assert.equal(canAssignTargetRole('super_admin', 'super_admin', 'member'), true);
+  assert.equal(canAssignTargetRole('branch_manager', 'trainer', 'member'), false);
+
+  // Member stays locked to self-only flows
+  assert.equal(ROLE_META.member.canManageBilling, false);
+  assert.equal(ROLE_META.member.canViewLeads, false);
+  assert.equal(ROLE_META.member.canViewTeam, false);
+  assert.equal(canPerformAction('member', 'update_user_role'), false);
+
+  // Branch ownership helper enforces lock except cross-branch check-in and unlocked roles
+  assert.equal(
+    isBranchOwnershipAllowed({ role: 'trainer', actorBranchId: 10, targetBranchId: 11 }),
+    false,
+  );
+  assert.equal(
+    isBranchOwnershipAllowed({ role: 'trainer', actorBranchId: 10, targetBranchId: 10 }),
+    true,
+  );
+  assert.equal(
+    isBranchOwnershipAllowed({
+      role: 'front_desk',
+      actorBranchId: 10,
+      targetBranchId: 11,
+      allowCrossBranchCheckIn: true,
+    }),
+    true,
+  );
+  assert.equal(
+    isBranchOwnershipAllowed({ role: 'gym_owner', actorBranchId: 10, targetBranchId: 11 }),
+    true,
+  );
+  assert.equal(
+    isBranchOwnershipAllowed({ role: 'super_admin', actorBranchId: null, targetBranchId: 11 }),
+    true,
+  );
+});
+
 

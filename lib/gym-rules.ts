@@ -251,6 +251,13 @@ export const ROLE_META: Record<
     canReviewParq: boolean;
     canEditFitnessTests: boolean;
     canManageBilling: boolean;
+    canRegisterMember: boolean;
+    canFreezeOrRenew: boolean;
+    canViewLeads: boolean;
+    canExportData: boolean;
+    canViewCommission: boolean;
+    canManageTeam: boolean;
+    canViewTeam: boolean;
     canManageBranchesCms: boolean;
     canViewReports: boolean;
     canManageTenants: boolean;
@@ -270,6 +277,7 @@ export const ROLE_META: Record<
       'pt',
       'consultations',
       'branches',
+      'team',
       'reports',
     ],
     mobilePrimaryTabs: ['overview', 'tenants', 'checkin', 'assessments'],
@@ -279,6 +287,13 @@ export const ROLE_META: Record<
     canReviewParq: true,
     canEditFitnessTests: true,
     canManageBilling: true,
+    canRegisterMember: true,
+    canFreezeOrRenew: true,
+    canViewLeads: true,
+    canExportData: true,
+    canViewCommission: true,
+    canManageTeam: true,
+    canViewTeam: true,
     canManageBranchesCms: true,
     canViewReports: true,
     canManageTenants: true,
@@ -296,6 +311,7 @@ export const ROLE_META: Record<
       'pt',
       'consultations',
       'branches',
+      'team',
       'reports',
     ],
     mobilePrimaryTabs: ['overview', 'checkin', 'members', 'assessments'],
@@ -305,6 +321,13 @@ export const ROLE_META: Record<
     canReviewParq: true,
     canEditFitnessTests: true,
     canManageBilling: true,
+    canRegisterMember: true,
+    canFreezeOrRenew: true,
+    canViewLeads: true,
+    canExportData: true,
+    canViewCommission: true,
+    canManageTeam: true,
+    canViewTeam: true,
     canManageBranchesCms: true,
     canViewReports: true,
     canManageTenants: false,
@@ -321,6 +344,7 @@ export const ROLE_META: Record<
       'billing',
       'pt',
       'consultations',
+      'team',
       'reports',
     ],
     mobilePrimaryTabs: ['overview', 'checkin', 'members', 'assessments'],
@@ -330,6 +354,13 @@ export const ROLE_META: Record<
     canReviewParq: true,
     canEditFitnessTests: true,
     canManageBilling: true,
+    canRegisterMember: true,
+    canFreezeOrRenew: true,
+    canViewLeads: true,
+    canExportData: true,
+    canViewCommission: true,
+    canManageTeam: false,
+    canViewTeam: true,
     canManageBranchesCms: false,
     canViewReports: true,
     canManageTenants: false,
@@ -346,6 +377,13 @@ export const ROLE_META: Record<
     canReviewParq: false,
     canEditFitnessTests: false,
     canManageBilling: true,
+    canRegisterMember: true,
+    canFreezeOrRenew: true,
+    canViewLeads: true,
+    canExportData: false,
+    canViewCommission: false,
+    canManageTeam: false,
+    canViewTeam: false,
     canManageBranchesCms: false,
     canViewReports: false,
     canManageTenants: false,
@@ -362,6 +400,13 @@ export const ROLE_META: Record<
     canReviewParq: true,
     canEditFitnessTests: true,
     canManageBilling: false,
+    canRegisterMember: false,
+    canFreezeOrRenew: false,
+    canViewLeads: false,
+    canExportData: false,
+    canViewCommission: false,
+    canManageTeam: false,
+    canViewTeam: false,
     canManageBranchesCms: false,
     canViewReports: false,
     canManageTenants: false,
@@ -378,6 +423,13 @@ export const ROLE_META: Record<
     canReviewParq: true,
     canEditFitnessTests: false,
     canManageBilling: false,
+    canRegisterMember: false,
+    canFreezeOrRenew: false,
+    canViewLeads: false,
+    canExportData: false,
+    canViewCommission: false,
+    canManageTeam: false,
+    canViewTeam: false,
     canManageBranchesCms: false,
     canViewReports: false,
     canManageTenants: false,
@@ -394,6 +446,13 @@ export const ROLE_META: Record<
     canReviewParq: false,
     canEditFitnessTests: false,
     canManageBilling: false,
+    canRegisterMember: false,
+    canFreezeOrRenew: false,
+    canViewLeads: false,
+    canExportData: false,
+    canViewCommission: false,
+    canManageTeam: false,
+    canViewTeam: false,
     canManageBranchesCms: false,
     canViewReports: false,
     canManageTenants: false,
@@ -416,6 +475,7 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
     'update_pt_status',
     'create_branch',
     'update_website_cms',
+    'update_user_role',
     'create_tenant',
     'toggle_tenant_status',
     'save_assessment_draft',
@@ -434,6 +494,7 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
     'update_pt_status',
     'create_branch',
     'update_website_cms',
+    'update_user_role',
     'save_assessment_draft',
     'submit_assessment',
     'review_parq_assessment',
@@ -493,6 +554,30 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
 
 export function canPerformAction(role: UserRole, action: string): boolean {
   return ROLE_ACTION_ALLOWLIST[role]?.has(action) ?? false;
+}
+
+export function isBranchOwnershipAllowed(params: {
+  role: UserRole;
+  actorBranchId: number | null;
+  targetBranchId: number | null;
+  allowCrossBranchCheckIn?: boolean;
+}): boolean {
+  if (params.allowCrossBranchCheckIn) return true;
+  if (!ROLE_META[params.role].isBranchLocked) return true;
+  if (!params.actorBranchId) return true;
+  if (params.targetBranchId === null) return false;
+  return params.actorBranchId === params.targetBranchId;
+}
+
+export function canAssignTargetRole(
+  actorRole: UserRole,
+  targetRole: UserRole,
+  existingRole: UserRole,
+): boolean {
+  if (actorRole === 'super_admin') return true;
+  if (actorRole !== 'gym_owner') return false;
+  if (existingRole === 'super_admin' || targetRole === 'super_admin') return false;
+  return true;
 }
 
 export function toIstDateKey(isoTimestamp: string): string {

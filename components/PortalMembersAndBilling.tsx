@@ -34,6 +34,11 @@ interface MembersViewProps {
   invoices: InvoiceRecord[];
   assessments?: AssessmentRecord[];
   canAccessSensitiveAssessments?: boolean;
+  canRegisterMember?: boolean;
+  canFreezeOrRenew?: boolean;
+  canViewLeads?: boolean;
+  canExportData?: boolean;
+  canViewBillingSummary?: boolean;
   onOpenAssessments?: (memberId: number) => void;
   onRegisterMember: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
   onFreezeOrRenew: (payload: {
@@ -53,6 +58,11 @@ export function PortalMembersView({
   invoices,
   assessments = [],
   canAccessSensitiveAssessments = true,
+  canRegisterMember = true,
+  canFreezeOrRenew = true,
+  canViewLeads = true,
+  canExportData = true,
+  canViewBillingSummary = true,
   onOpenAssessments,
   onRegisterMember,
   onFreezeOrRenew,
@@ -176,29 +186,35 @@ export function PortalMembersView({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
           <p className="text-[12px] text-[#737373]">
-            Member directory, QR IDs, membership freeze &amp; website trial leads
+            {canViewLeads
+              ? 'Member directory, QR IDs, membership freeze & website trial leads'
+              : 'Branch member directory, digital QR IDs & assessment onboarding'}
           </p>
           <h1 className="font-display text-[24px] sm:text-[28px] font-semibold tracking-[-0.025em] text-black">
-            Members &amp; leads
+            {canViewLeads ? 'Members & leads' : 'Members directory'}
           </h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={exportCsv}
-            className="mainline-btn-outline inline-flex h-10 items-center gap-1.5 rounded-[12px] px-3.5 text-[13px] font-medium whitespace-nowrap shrink-0"
-          >
-            <Download className="h-4 w-4" />
-            Export CSV
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowRegister(true)}
-            className="mainline-btn-primary inline-flex h-10 items-center gap-1.5 rounded-[12px] px-4 text-[14px] font-medium whitespace-nowrap shrink-0"
-          >
-            <Plus className="h-4 w-4" />
-            Register member
-          </button>
+          {canExportData && (
+            <button
+              type="button"
+              onClick={exportCsv}
+              className="mainline-btn-outline inline-flex h-10 items-center gap-1.5 rounded-[12px] px-3.5 text-[13px] font-medium whitespace-nowrap shrink-0"
+            >
+              <Download className="h-4 w-4" />
+              Export CSV
+            </button>
+          )}
+          {canRegisterMember && (
+            <button
+              type="button"
+              onClick={() => setShowRegister(true)}
+              className="mainline-btn-primary inline-flex h-10 items-center gap-1.5 rounded-[12px] px-4 text-[14px] font-medium whitespace-nowrap shrink-0"
+            >
+              <Plus className="h-4 w-4" />
+              Register member
+            </button>
+          )}
         </div>
       </div>
 
@@ -214,15 +230,17 @@ export function PortalMembersView({
           >
             Members ({members.length})
           </button>
-          <button
-            type="button"
-            onClick={() => setTab('leads')}
-            className={`rounded-[8px] px-3.5 py-1.5 text-[13px] font-medium transition-colors duration-150 ${
-              tab === 'leads' ? 'bg-white text-black shadow-xs' : 'text-[#737373] hover:text-black'
-            }`}
-          >
-            Website leads ({leads.length})
-          </button>
+          {canViewLeads && (
+            <button
+              type="button"
+              onClick={() => setTab('leads')}
+              className={`rounded-[8px] px-3.5 py-1.5 text-[13px] font-medium transition-colors duration-150 ${
+                tab === 'leads' ? 'bg-white text-black shadow-xs' : 'text-[#737373] hover:text-black'
+              }`}
+            >
+              Website leads ({leads.length})
+            </button>
+          )}
         </div>
 
         {tab === 'members' && (
@@ -649,12 +667,21 @@ export function PortalMembersView({
                   {selectedMember.weightKg} kg · {selectedMember.bodyFatPct}% BF
                 </p>
               </div>
-              <div>
-                <p className="text-[12px] text-[#737373]">Invoices</p>
-                <p className="font-medium text-black">
-                  {invoices.filter((i) => i.memberId === selectedMember.id).length} issued
-                </p>
-              </div>
+              {canViewBillingSummary ? (
+                <div>
+                  <p className="text-[12px] text-[#737373]">Invoices</p>
+                  <p className="font-medium text-black">
+                    {invoices.filter((i) => i.memberId === selectedMember.id).length} issued
+                  </p>
+                </div>
+              ) : (
+                <div>
+                  <p className="text-[12px] text-[#737373]">Home branch</p>
+                  <p className="font-medium text-black">
+                    {branchMap.get(selectedMember.branchId) ?? 'Studio'}
+                  </p>
+                </div>
+              )}
             </div>
 
             <div className="rounded-[12px] border border-[#E5E5E5] bg-[#FAFAFA] p-3.5 space-y-2">
@@ -709,6 +736,7 @@ export function PortalMembersView({
               )}
             </div>
 
+            {canFreezeOrRenew && (
             <div className="rounded-[12px] bg-[#FAFAFA] border border-black/[0.08] p-4 space-y-3">
               <div className="flex items-center gap-2 text-[13px] font-semibold text-black">
                 <Snowflake className="h-4 w-4 text-[#2667FF]" />
@@ -777,6 +805,7 @@ export function PortalMembersView({
                 </p>
               )}
             </div>
+            )}
           </div>
         </div>
       )}
