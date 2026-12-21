@@ -28,7 +28,7 @@ export default function createNextConfig(phase: string): NextConfig {
       ],
     },
     ...(process.env.VERCEL ? {} : { output: 'standalone' as const }),
-    serverExternalPackages: ['pg', 'firebase-admin'],
+    serverExternalPackages: ['pg'],
     experimental: {
       webpackMemoryOptimizations: true,
       optimizePackageImports: ['lucide-react', 'motion'],

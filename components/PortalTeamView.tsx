@@ -87,7 +87,7 @@ export function PortalTeamView({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
           <p className="text-[12px] text-[#737373]">
-            {tenant.name} · Assign staff roles and branch scopes for real Google-authenticated accounts
+            {tenant.name} · Assign staff roles and branch scopes for registered club accounts
           </p>
           <h1 className="font-display text-[24px] sm:text-[28px] font-semibold tracking-[-0.025em] text-black">
             Team &amp; access control
@@ -124,7 +124,7 @@ export function PortalTeamView({
       <div className="mainline-surface rounded-[16px] overflow-hidden">
         {users.length === 0 ? (
           <div className="p-6 text-[14px] text-[#737373]">
-            No registered accounts yet. Ask staff members to sign in once with Google on{' '}
+            No registered accounts yet. Ask staff members to create an account on{' '}
             <span className="font-mono text-black">/portal</span>; their account will appear here
             for role and branch assignment.
           </div>

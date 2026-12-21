@@ -3,16 +3,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   ArrowLeft,
-  ArrowRight,
   Building2,
   LogOut,
-  ShieldCheck,
-  Smartphone,
 } from 'lucide-react';
-import { auth, authFetch, logOut, signInWithGoogle } from '@/src/lib/firebase';
+import { PortalAuthForm, type PortalAuthUser } from './PortalAuthForm';
 import type { PortalSection, UserRole, WorkspaceBundle } from '@/lib/types';
 import {
   applyPaymentOrRefund,
@@ -71,12 +67,13 @@ export function GymPortalApp({
   const effectiveStartAsAdmin = demoPreviewEnabled && startAsAdmin;
   const effectiveStartAsMember = demoPreviewEnabled && startAsMember;
 
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authUser, setAuthUser] = useState<PortalAuthUser | null>(null);
+  const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [superAdminBootstrapRequired, setSuperAdminBootstrapRequired] = useState(false);
   const [previewMode, setPreviewMode] = useState<'none' | 'member' | 'admin'>(
     effectiveStartAsAdmin ? 'admin' : effectiveStartAsMember ? 'member' : 'none',
   );
-  const [authError, setAuthError] = useState('');
 
   const [bundle, setBundle] = useState<WorkspaceBundle | null>(null);
   const [loading, setLoading] = useState(false);
@@ -93,22 +90,43 @@ export function GymPortalApp({
   const [toastMsg, setToastMsg] = useState('');
   const [todayIst] = useState(() => toIstDateKey(new Date().toISOString()));
 
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user);
-      setAuthReady(true);
-      if (user) {
-        setPreviewMode('none');
-      } else {
-        setServerRole(null);
+  const buildAuthHeaders = useCallback(
+    (token: string | null, extra?: HeadersInit): Headers => {
+      const headers = new Headers(extra);
+      headers.set('X-Requested-With', 'fetch');
+      if (token) {
+        headers.set('Authorization', `Bearer ${token}`);
       }
-    });
-    return () => unsub();
+      return headers;
+    },
+    [],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/auth/me', { headers: { 'X-Requested-With': 'fetch' } })
+      .then((res) => res.json())
+      .then((data: { user?: PortalAuthUser | null; superAdminBootstrapRequired?: boolean }) => {
+        if (cancelled) return;
+        setSuperAdminBootstrapRequired(Boolean(data.superAdminBootstrapRequired));
+        if (data.user) {
+          setAuthUser(data.user);
+          setPreviewMode('none');
+        }
+        setAuthReady(true);
+      })
+      .catch(() => {
+        if (!cancelled) setAuthReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const fetchWorkspaceBundle = useCallback(
     async (
-      user: User | null,
+      user: PortalAuthUser | null,
+      token: string | null,
       inPreview: 'none' | 'member' | 'admin',
       tenantId?: number,
     ): Promise<{
@@ -119,7 +137,7 @@ export function GymPortalApp({
     }> => {
       if (user) {
         const url = tenantId ? `/api/workspace?tenantId=${tenantId}` : '/api/workspace';
-        const res = await authFetch(url);
+        const res = await fetch(url, { headers: buildAuthHeaders(token) });
         const data = (await res.json()) as {
           user?: { role: UserRole; branchId?: number | null };
           bundle?: WorkspaceBundle;
@@ -152,7 +170,7 @@ export function GymPortalApp({
       }
       return {};
     },
-    [configuredClient.id, demoPreviewEnabled],
+    [configuredClient.id, demoPreviewEnabled, buildAuthHeaders],
   );
 
   const loadWorkspace = useCallback(
@@ -160,18 +178,18 @@ export function GymPortalApp({
       setLoading(true);
       setLoadError('');
       try {
-        const result = await fetchWorkspaceBundle(firebaseUser, previewMode, tenantId);
+        const result = await fetchWorkspaceBundle(authUser, sessionToken, previewMode, tenantId);
         if (result.error) {
           setLoadError(result.error);
         } else if (result.bundle) {
           setBundle(result.bundle);
           const resolvedRole = result.userRole ?? role;
-          if (firebaseUser && ROLE_META[resolvedRole].isBranchLocked) {
+          if (authUser && ROLE_META[resolvedRole].isBranchLocked) {
             setSelectedBranchId(result.userBranchId ?? result.bundle.branches[0]?.id ?? 'all');
           } else {
             setSelectedBranchId('all');
           }
-          if (result.userRole && firebaseUser) {
+          if (result.userRole && authUser) {
             setServerRole(result.userRole);
             setRole(result.userRole);
             const allowed = ROLE_META[result.userRole].allowedSections;
@@ -185,13 +203,13 @@ export function GymPortalApp({
         setLoading(false);
       }
     },
-    [firebaseUser, previewMode, fetchWorkspaceBundle, role],
+    [authUser, sessionToken, previewMode, fetchWorkspaceBundle, role],
   );
 
   useEffect(() => {
-    if (!authReady || (!firebaseUser && previewMode === 'none')) return;
+    if (!authReady || (!authUser && previewMode === 'none')) return;
     let cancelled = false;
-    fetchWorkspaceBundle(firebaseUser, previewMode)
+    fetchWorkspaceBundle(authUser, sessionToken, previewMode)
       .then((result) => {
         if (cancelled) return;
         if (result.error) {
@@ -199,13 +217,13 @@ export function GymPortalApp({
         } else if (result.bundle) {
           setBundle(result.bundle);
           setLoadError('');
-          if (result.userRole && firebaseUser && ROLE_META[result.userRole].isBranchLocked) {
+          if (result.userRole && authUser && ROLE_META[result.userRole].isBranchLocked) {
             setSelectedBranchId(result.userBranchId ?? result.bundle.branches[0]?.id ?? 'all');
           } else {
             setSelectedBranchId('all');
           }
           if (result.userRole) {
-            if (firebaseUser) setServerRole(result.userRole);
+            if (authUser) setServerRole(result.userRole);
             setRole(result.userRole);
             const allowed = ROLE_META[result.userRole].allowedSections;
             setActiveSection(allowed[0]);
@@ -220,11 +238,11 @@ export function GymPortalApp({
     return () => {
       cancelled = true;
     };
-  }, [authReady, firebaseUser, previewMode, fetchWorkspaceBundle]);
+  }, [authReady, authUser, sessionToken, previewMode, fetchWorkspaceBundle]);
 
-  const canSwitchRole = firebaseUser ? serverRole === 'super_admin' : previewMode === 'admin';
+  const canSwitchRole = authUser ? serverRole === 'super_admin' : previewMode === 'admin';
   const canSwitchTenant =
-    (firebaseUser ? serverRole === 'super_admin' : previewMode === 'admin') &&
+    (authUser ? serverRole === 'super_admin' : previewMode === 'admin') &&
     role === 'super_admin';
 
   function handleRoleChange(nextRole: UserRole) {
@@ -243,14 +261,20 @@ export function GymPortalApp({
     }
   }
 
-  async function handleGoogleLogin() {
-    setAuthError('');
+  async function handleSignOut() {
     try {
-      await signInWithGoogle();
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Google Sign-In was cancelled.';
-      setAuthError(msg);
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: buildAuthHeaders(sessionToken),
+      });
+    } catch {
+      // Clear local session state regardless of network error
     }
+    setAuthUser(null);
+    setSessionToken(null);
+    setServerRole(null);
+    setBundle(null);
+    setPreviewMode('none');
   }
 
   async function runAction(
@@ -259,11 +283,12 @@ export function GymPortalApp({
   ): Promise<{ ok: boolean; error?: string; warning?: string }> {
     if (!bundle) return { ok: false, error: 'Workspace not ready.' };
 
-    // Authenticated user -> real PostgreSQL mutation via Firebase Admin verified route
-    if (firebaseUser) {
+    // Authenticated user -> real PostgreSQL mutation via Neon DB session
+    if (authUser) {
       try {
-        const res = await authFetch('/api/workspace/action', {
+        const res = await fetch('/api/workspace/action', {
           method: 'POST',
+          headers: buildAuthHeaders(sessionToken, { 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             tenantId: bundle.activeTenantId,
             action,
@@ -1016,8 +1041,8 @@ export function GymPortalApp({
 
   const currentMember = useMemo(() => {
     if (!bundle || bundle.members.length === 0) return undefined;
-    if (firebaseUser?.email) {
-      const normalized = firebaseUser.email.trim().toLowerCase();
+    if (authUser?.email) {
+      const normalized = authUser.email.trim().toLowerCase();
       const byEmail = bundle.members.find(
         (m) => m.email.trim().toLowerCase() === normalized,
       );
@@ -1027,7 +1052,7 @@ export function GymPortalApp({
       bundle.members.find((m) => bundle.ptPurchases.some((p) => p.memberId === m.id)) ??
       bundle.members[0]
     );
-  }, [bundle, firebaseUser]);
+  }, [bundle, authUser]);
 
   const currentMemberHomeBranch = useMemo(() => {
     if (!bundle || !currentMember) return undefined;
@@ -1217,7 +1242,7 @@ export function GymPortalApp({
   );
 
   // Sign-In Gate when not authenticated and not in Preview Mode
-  if (authReady && !firebaseUser && previewMode === 'none') {
+  if (authReady && !authUser && previewMode === 'none') {
     return (
       <div className="min-h-screen bg-white flex flex-col">
         <header className="border-b border-black/[0.08]">
@@ -1239,81 +1264,27 @@ export function GymPortalApp({
         </header>
 
         <main className="flex-1 flex items-center justify-center p-4 sm:p-6">
-          <div className="w-full max-w-md mainline-surface rounded-[16px] p-6 sm:p-8 space-y-6">
-            <div>
-              <p className="text-[12px] font-medium text-[#0550AE]">
-                {configuredClient.domain} · Member Portal
-              </p>
-              <h1 className="font-display mt-1.5 text-[26px] font-semibold tracking-[-0.025em] text-black">
-                Sign in to {configuredClient.name}
-              </h1>
-              <p className="mt-2 text-[14px] leading-[1.55] text-[#262626]">
-                Sign in with Google to access your {configuredClient.name} digital QR studio pass,
-                PT bookings, and GST tax receipts. Super Admin accounts automatically unlock full
-                club and website controls.
-              </p>
-            </div>
-
-            {authError && (
-              <p role="alert" className="rounded-[10px] bg-red-50 px-3.5 py-2.5 text-[13px] text-[#DC2626]">
-                {authError}
-              </p>
-            )}
-
-            <div className="space-y-3">
-              <button
-                type="button"
-                onClick={handleGoogleLogin}
-                className="mainline-btn-primary flex h-11 w-full items-center justify-center gap-2 rounded-[12px] text-[15px] font-medium"
-              >
-                <ShieldCheck className="h-4 w-4" />
-                Sign in with Google
-              </button>
-
-              {demoPreviewEnabled && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRole('member');
-                    setActiveSection('member_home');
-                    setPreviewMode('member');
-                  }}
-                  className="mainline-btn-outline flex h-11 w-full items-center justify-center gap-2 rounded-[12px] text-[14px] font-medium"
-                >
-                  Preview {configuredClient.name} Member App
-                  <ArrowRight className="h-4 w-4" />
-                </button>
-              )}
-            </div>
-
-            <div className="border-t border-black/[0.08] pt-4 text-[12px] text-[#737373] space-y-2.5">
-              <p className="flex items-center gap-2 text-[#24292F] font-medium">
-                <Smartphone className="h-4 w-4 text-[#2667FF]" />
-                All member sign-ins belong strictly to {configuredClient.name}
-              </p>
-              {demoPreviewEnabled ? (
-                <div className="flex items-center justify-between pt-1">
-                  <span>Club staff or Super Admin?</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRole('super_admin');
-                      setActiveSection('overview');
-                      setPreviewMode('admin');
-                    }}
-                    className="font-medium text-[#0550AE] hover:underline"
-                  >
-                    Open Super Admin Demo
-                  </button>
-                </div>
-              ) : (
-                <p className="text-[12px] text-[#737373]">
-                  Staff roles and branch access are assigned by your club admin after first Google
-                  sign-in.
-                </p>
-              )}
-            </div>
-          </div>
+          <PortalAuthForm
+            clientName={configuredClient.name}
+            clientDomain={configuredClient.domain}
+            superAdminBootstrapRequired={superAdminBootstrapRequired}
+            demoPreviewEnabled={demoPreviewEnabled}
+            onAuthenticated={(user, token) => {
+              setSessionToken(token);
+              setAuthUser(user);
+              setPreviewMode('none');
+            }}
+            onPreviewMember={() => {
+              setRole('member');
+              setActiveSection('member_home');
+              setPreviewMode('member');
+            }}
+            onPreviewAdmin={() => {
+              setRole('super_admin');
+              setActiveSection('overview');
+              setPreviewMode('admin');
+            }}
+          />
         </main>
       </div>
     );
@@ -1434,7 +1405,7 @@ export function GymPortalApp({
               <p className="font-medium text-black">
                 {activeTenant.name} · {roleMeta.shortLabel}
               </p>
-              <p className="truncate">{firebaseUser?.email ?? activeTenant.domain}</p>
+              <p className="truncate">{authUser?.email ?? activeTenant.domain}</p>
             </div>
           )}
 
@@ -1445,10 +1416,10 @@ export function GymPortalApp({
             >
               Public website
             </Link>
-            {firebaseUser ? (
+            {authUser ? (
               <button
                 type="button"
-                onClick={() => void logOut()}
+                onClick={() => void handleSignOut()}
                 className="inline-flex items-center gap-1 text-[12px] text-[#737373] hover:text-black"
               >
                 <LogOut className="h-3.5 w-3.5" />
@@ -1457,10 +1428,10 @@ export function GymPortalApp({
             ) : (
               <button
                 type="button"
-                onClick={handleGoogleLogin}
+                onClick={() => setPreviewMode('none')}
                 className="text-[12px] font-medium text-black hover:text-[#2667FF]"
               >
-                Google Sign-In
+                Sign in
               </button>
             )}
           </div>
@@ -1520,7 +1491,7 @@ export function GymPortalApp({
             )}
 
             <span className="text-[12px] text-[#737373] whitespace-nowrap">
-              {firebaseUser ? firebaseUser.email : `Preview · ${roleMeta.shortLabel}`}
+              {authUser ? authUser.email : `Preview · ${roleMeta.shortLabel}`}
             </span>
           </div>
         </header>
@@ -1541,10 +1512,10 @@ export function GymPortalApp({
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            {firebaseUser ? (
+            {authUser ? (
               <button
                 type="button"
-                onClick={() => void logOut()}
+                onClick={() => void handleSignOut()}
                 aria-label="Sign out"
                 className="mainline-btn-outline flex h-9 items-center gap-1 rounded-[10px] px-2.5 text-[12px] font-medium"
               >
@@ -1554,10 +1525,10 @@ export function GymPortalApp({
             ) : (
               <button
                 type="button"
-                onClick={handleGoogleLogin}
+                onClick={() => setPreviewMode('none')}
                 className="mainline-btn-primary h-9 rounded-[10px] px-3 text-[12px] font-medium whitespace-nowrap"
               >
-                Sync Google
+                Sign in
               </button>
             )}
           </div>
@@ -1642,7 +1613,7 @@ export function GymPortalApp({
           {activeSection === 'assessments' && (
             <PortalAssessmentsView
               role={role}
-              actorName={firebaseUser?.displayName || ROLE_META[role].label}
+              actorName={authUser?.name || ROLE_META[role].label}
               gymName={activeTenant.name}
               members={isMemberRole && currentMember ? [currentMember] : visibleScopedMembers}
               branches={bundle.branches}

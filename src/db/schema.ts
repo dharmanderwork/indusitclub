@@ -56,6 +56,17 @@ export const users = pgTable('users', {
   email: text('email').notNull(),
   phone: text('phone').notNull().default(''),
   role: text('role').notNull().default('member'),
+  passwordHash: text('password_hash').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const sessions = pgTable('sessions', {
+  id: serial('id').primaryKey(),
+  tokenHash: text('token_hash').notNull().unique(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  expiresAt: timestamp('expires_at').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 

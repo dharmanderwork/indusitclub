@@ -421,7 +421,20 @@ export async function getWorkspaceBundle(
         .from(fitnessTestSnapshots)
         .where(eq(fitnessTestSnapshots.tenantId, tid))
         .orderBy(desc(fitnessTestSnapshots.assessmentDate), desc(fitnessTestSnapshots.id)),
-      db.select().from(users).where(eq(users.tenantId, tid)).orderBy(desc(users.id)),
+      db
+        .select({
+          id: users.id,
+          tenantId: users.tenantId,
+          branchId: users.branchId,
+          name: users.name,
+          email: users.email,
+          phone: users.phone,
+          role: users.role,
+          createdAt: users.createdAt,
+        })
+        .from(users)
+        .where(eq(users.tenantId, tid))
+        .orderBy(desc(users.id)),
     ]);
 
     let scopedMembers = tenantMembers;

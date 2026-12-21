@@ -1,9 +1,8 @@
 import { NextResponse } from 'next/server';
-import { verifyBearerRequest } from '../../../../src/lib/auth-server.ts';
+import { verifyAuthRequest } from '../../../../src/lib/auth-server.ts';
 import {
   ensureMemberProfileForAuthUser,
   executeWorkspaceMutation,
-  getOrCreateAuthUser,
   getWorkspaceBundle,
 } from '../../../../src/db/queries.ts';
 import { canPerformAction, getSameDayVisitingBranchId, toIstDateKey } from '../../../../lib/gym-rules';
@@ -11,16 +10,10 @@ import type { UserRole } from '../../../../lib/types';
 
 export async function POST(req: Request) {
   try {
-    const decoded = await verifyBearerRequest(req);
-    if (!decoded) {
+    const user = await verifyAuthRequest(req);
+    if (!user) {
       return NextResponse.json({ error: 'Unauthorized: Sign in required.' }, { status: 401 });
     }
-
-    const user = await getOrCreateAuthUser(
-      decoded.uid,
-      decoded.email ?? '',
-      decoded.name ?? '',
-    );
 
     const body = (await req.json()) as {
       tenantId?: number;
