@@ -1,0 +1,194 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  applyPaymentOrRefund,
+  calculateGstInvoice,
+  calculateMembershipEndDate,
+  canCancelWithNotice,
+  deductPtSession,
+  evaluateCheckInEligibility,
+  evaluateCrossBranchCheckIn,
+  formatInr,
+  formatInvoiceNumber,
+  getSameDayVisitingBranchId,
+  hasBookingConflict,
+  isSectionAllowedForRole,
+  resolveMemberByQrOrQuery,
+  scopeRecordsByTenantAndBranch,
+  toIstDateKey,
+} from './gym-rules';
+
+test('membership end date extends cleanly by frozen days (SRS Rule 1)', () => {
+  assert.equal(calculateMembershipEndDate('2026-12-01', 90, 0), '2027-03-01');
+  assert.equal(calculateMembershipEndDate('2026-12-01', 90, 14), '2027-03-15');
+});
+
+test('expired and frozen members are blocked on check-in unless staff overrides with reason (SRS Rule 2)', () => {
+  const blocked = evaluateCheckInEligibility({
+    memberStatus: 'Expired',
+    balanceDueInr: 0,
+    canOverride: true,
+    overrideReason: '',
+  });
+  assert.equal(blocked.allowed, false);
+  assert.equal(blocked.requiresOverride, true);
+
+  const overridden = evaluateCheckInEligibility({
+    memberStatus: 'Frozen',
+    balanceDueInr: 0,
+    canOverride: true,
+    overrideReason: 'Renewal UPI pending verification',
+  });
+  assert.equal(overridden.allowed, true);
+  assert.match(overridden.warning, /Override approved/);
+
+  const activeWithDues = evaluateCheckInEligibility({
+    memberStatus: 'Active',
+    balanceDueInr: 2500,
+  });
+  assert.equal(activeWithDues.allowed, true);
+  assert.equal(activeWithDues.warning, 'Balance due: ₹2,500');
+});
+
+test('GST invoice breakup and sequential numbering follow Indian INR context', () => {
+  const calc = calculateGstInvoice({ subtotalInr: 12000, discountInr: 1000, gstRate: 18 });
+  assert.equal(calc.taxableInr, 11000);
+  assert.equal(calc.gstAmountInr, 1980);
+  assert.equal(calc.cgstInr, 990);
+  assert.equal(calc.sgstInr, 990);
+  assert.equal(calc.totalInr, 12980);
+  assert.equal(formatInr(129800), '₹1,29,800');
+  assert.equal(formatInvoiceNumber('IFC/26-27', 7), 'IFC/26-27/0007');
+});
+
+test('immutable ledger enforces admin approval for refunds above limit (SRS Rules 5 & 6)', () => {
+  const blockedRefund = applyPaymentOrRefund({
+    totalInr: 12980,
+    currentPaidInr: 12980,
+    amountInr: 4000,
+    type: 'Refund',
+    refundApprovalLimitInr: 2000,
+    isAdmin: false,
+  });
+  assert.equal(blockedRefund.ok, false);
+  assert.equal(blockedRefund.requiresAdminApproval, true);
+
+  const approvedRefund = applyPaymentOrRefund({
+    totalInr: 12980,
+    currentPaidInr: 12980,
+    amountInr: 4000,
+    type: 'Refund',
+    refundApprovalLimitInr: 2000,
+    isAdmin: true,
+  });
+  assert.equal(approvedRefund.ok, true);
+  assert.equal(approvedRefund.paidInr, 8980);
+  assert.equal(approvedRefund.balanceDueInr, 4000);
+  assert.equal(approvedRefund.status, 'Partial');
+});
+
+test('PT booking prevents overlapping trainer slots and deducts sessions on complete/missed (SRS Rules 3 & 4)', () => {
+  const existing = [
+    {
+      trainerId: 5,
+      scheduledDate: '2026-12-14',
+      startTime: '07:00',
+      endTime: '08:00',
+      status: 'Scheduled',
+    },
+  ];
+  assert.equal(
+    hasBookingConflict(existing, {
+      trainerId: 5,
+      scheduledDate: '2026-12-14',
+      startTime: '07:30',
+      endTime: '08:30',
+    }),
+    true,
+  );
+  assert.equal(
+    hasBookingConflict(existing, {
+      trainerId: 5,
+      scheduledDate: '2026-12-14',
+      startTime: '08:00',
+      endTime: '09:00',
+    }),
+    false,
+  );
+
+  assert.equal(deductPtSession(10, 'Scheduled', 'Completed'), 9);
+  assert.equal(deductPtSession(10, 'Scheduled', 'Missed'), 9);
+  assert.equal(deductPtSession(10, 'Scheduled', 'Cancelled'), 10);
+  assert.equal(deductPtSession(9, 'Completed', 'Completed'), 9);
+
+  assert.equal(canCancelWithNotice('2026-12-15', '18:00', '2026-12-14T10:00:00+05:30', 12), true);
+  assert.equal(canCancelWithNotice('2026-12-14', '14:00', '2026-12-14T10:00:00+05:30', 12), false);
+});
+
+test('strict multi-tenant and branch isolation prevents cross-tenant leakage (SRS Rule 7)', () => {
+  const rows = [
+    { id: 1, tenantId: 1, branchId: 10, name: 'Aarav (indusfitclub)' },
+    { id: 2, tenantId: 1, branchId: 11, name: 'Diya (indusfitclub)' },
+    { id: 3, tenantId: 2, branchId: 20, name: 'Kabir (apexiron)' },
+  ];
+  const t1All = scopeRecordsByTenantAndBranch(rows, 1, 'all');
+  assert.equal(t1All.length, 2);
+  assert.ok(t1All.every((r) => r.tenantId === 1));
+
+  const t1Branch10 = scopeRecordsByTenantAndBranch(rows, 1, 10);
+  assert.equal(t1Branch10.length, 1);
+  assert.equal(t1Branch10[0].name, 'Aarav (indusfitclub)');
+
+  const t2All = scopeRecordsByTenantAndBranch(rows, 2, 'all');
+  assert.equal(t2All.length, 1);
+  assert.equal(t2All[0].name, 'Kabir (apexiron)');
+
+  assert.equal(isSectionAllowedForRole('front_desk', 'tenants'), false);
+  assert.equal(isSectionAllowedForRole('super_admin', 'tenants'), true);
+  assert.equal(isSectionAllowedForRole('member', 'member_home'), true);
+});
+
+test('QR scanner resolution and cross-branch check-in unlock same-day visiting PT access', () => {
+  const clubMembers = [
+    { id: 1, memberCode: 'IFC-1001', qrToken: 'INDUSFIT:IFC-1001:BLR-KOR' },
+    { id: 2, memberCode: 'IFC-1002', qrToken: 'INDUSFIT:IFC-1002:BLR-IND' },
+  ];
+
+  assert.equal(
+    resolveMemberByQrOrQuery(clubMembers, '  indusfit:ifc-1001:blr-kor ')?.id,
+    1,
+  );
+  assert.equal(resolveMemberByQrOrQuery(clubMembers, 'IFC-1002')?.id, 2);
+  assert.equal(resolveMemberByQrOrQuery(clubMembers, 'Aarav'), null);
+
+  const visiting = evaluateCrossBranchCheckIn({
+    memberHomeBranchId: 10,
+    memberHomeBranchName: 'Koramangala Flagship',
+    checkInBranchId: 11,
+    checkInBranchName: 'Indiranagar Studio',
+  });
+  assert.equal(visiting.isVisitingBranch, true);
+  assert.equal(visiting.unlocksSameDayPt, true);
+  assert.match(visiting.visitingNotice, /Indiranagar Studio/);
+  assert.match(visiting.visitingNotice, /Same-day PT program access active/);
+
+  const home = evaluateCrossBranchCheckIn({
+    memberHomeBranchId: 10,
+    memberHomeBranchName: 'Koramangala Flagship',
+    checkInBranchId: 10,
+    checkInBranchName: 'Koramangala Flagship',
+  });
+  assert.equal(home.isVisitingBranch, false);
+  assert.equal(home.unlocksSameDayPt, false);
+  assert.equal(home.visitingNotice, '');
+
+  assert.equal(toIstDateKey('2026-12-13T19:00:00.000Z'), '2026-12-14');
+
+  const attendanceLog = [
+    { memberId: 1, branchId: 11, checkInAt: '2026-12-14T03:00:00.000Z' }, // 08:30 IST on Dec 14
+    { memberId: 1, branchId: 12, checkInAt: '2026-12-12T06:00:00.000Z' }, // Previous day
+  ];
+  assert.equal(getSameDayVisitingBranchId(attendanceLog, 1, 10, '2026-12-14'), 11);
+  assert.equal(getSameDayVisitingBranchId(attendanceLog, 1, 10, '2026-12-15'), null);
+});
+

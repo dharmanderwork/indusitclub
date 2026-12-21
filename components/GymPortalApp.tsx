@@ -1,0 +1,1605 @@
+'use client';
+
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Building2,
+  LogOut,
+  ShieldCheck,
+  Smartphone,
+} from 'lucide-react';
+import { auth, authFetch, logOut, signInWithGoogle } from '@/src/lib/firebase';
+import type { PortalSection, UserRole, WorkspaceBundle } from '@/lib/types';
+import {
+  applyPaymentOrRefund,
+  calculateGstInvoice,
+  calculateMembershipEndDate,
+  deductPtSession,
+  evaluateCheckInEligibility,
+  evaluateCrossBranchCheckIn,
+  formatInvoiceNumber,
+  getSameDayVisitingBranchId,
+  hasBookingConflict,
+  ROLE_META,
+  scopeRecordsByTenantAndBranch,
+  toIstDateKey,
+} from '@/lib/gym-rules';
+import { LiquidGlassBottomTray, SECTION_LABELS } from './LiquidGlassBottomTray';
+import { PortalCheckInView, PortalOverviewView } from './PortalOverviewAndCheckIn';
+import { PortalBillingView, PortalMembersView } from './PortalMembersAndBilling';
+import { PortalPtAndConsultationsView } from './PortalPtAndConsultations';
+import {
+  PortalBranchesCmsView,
+  PortalMemberHomeView,
+  PortalReportsView,
+  PortalTenantsView,
+} from './PortalBranchesReportsTenants';
+import PortalAssessmentsView from './assessments/PortalAssessmentsView';
+import {
+  calculateNextReassessmentDate,
+  evaluateParqSubmission,
+} from '@/lib/assessment-calc';
+
+interface ConfiguredClientInfo {
+  id: number;
+  slug: string;
+  name: string;
+  domain: string;
+}
+
+interface GymPortalAppProps {
+  configuredClient: ConfiguredClientInfo;
+}
+
+export function GymPortalApp({ configuredClient }: GymPortalAppProps) {
+  const searchParams = useSearchParams();
+  const autostart = searchParams.get('autostart') === '1';
+  const modeParam = searchParams.get('mode');
+  const startAsAdmin = autostart || modeParam === 'admin';
+  const startAsMember = modeParam === 'member';
+
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [previewMode, setPreviewMode] = useState<'none' | 'member' | 'admin'>(
+    startAsAdmin ? 'admin' : startAsMember ? 'member' : 'none',
+  );
+  const [authError, setAuthError] = useState('');
+
+  const [bundle, setBundle] = useState<WorkspaceBundle | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
+
+  const [serverRole, setServerRole] = useState<UserRole | null>(null);
+  const [role, setRole] = useState<UserRole>(startAsMember ? 'member' : 'super_admin');
+  const [activeSection, setActiveSection] = useState<PortalSection>(
+    startAsMember ? 'member_home' : 'overview',
+  );
+  const [selectedBranchId, setSelectedBranchId] = useState<number | 'all'>('all');
+  const [focusedMemberId, setFocusedMemberId] = useState<number | null>(null);
+  const [assessmentBusy, setAssessmentBusy] = useState(false);
+  const [toastMsg, setToastMsg] = useState('');
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+      if (user) {
+        setPreviewMode('none');
+      } else {
+        setServerRole(null);
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  const fetchWorkspaceBundle = useCallback(
+    async (
+      user: User | null,
+      inPreview: 'none' | 'member' | 'admin',
+      tenantId?: number,
+    ): Promise<{ bundle?: WorkspaceBundle; userRole?: UserRole; error?: string }> => {
+      if (user) {
+        const url = tenantId ? `/api/workspace?tenantId=${tenantId}` : '/api/workspace';
+        const res = await authFetch(url);
+        const data = (await res.json()) as {
+          user?: { role: UserRole };
+          bundle?: WorkspaceBundle;
+          error?: string;
+        };
+        if (!res.ok || !data.bundle) {
+          return { error: data.error ?? 'Failed to load authenticated workspace.' };
+        }
+        return { bundle: data.bundle, userRole: data.user?.role ?? 'member' };
+      }
+      if (inPreview !== 'none') {
+        const effectiveTenantId = inPreview === 'member' ? configuredClient.id : tenantId;
+        const url = effectiveTenantId
+          ? `/api/public/site?preview=1&tenantId=${effectiveTenantId}`
+          : '/api/public/site?preview=1';
+        const res = await fetch(url);
+        const data = (await res.json()) as { bundle?: WorkspaceBundle; error?: string };
+        if (!res.ok || !data.bundle) {
+          return { error: data.error ?? 'Failed to load workspace preview.' };
+        }
+        return {
+          bundle: data.bundle,
+          userRole: inPreview === 'member' ? 'member' : 'super_admin',
+        };
+      }
+      return {};
+    },
+    [configuredClient.id],
+  );
+
+  const loadWorkspace = useCallback(
+    async (tenantId?: number) => {
+      setLoading(true);
+      setLoadError('');
+      try {
+        const result = await fetchWorkspaceBundle(firebaseUser, previewMode, tenantId);
+        if (result.error) {
+          setLoadError(result.error);
+        } else if (result.bundle) {
+          setBundle(result.bundle);
+          setSelectedBranchId('all');
+          if (result.userRole && firebaseUser) {
+            setServerRole(result.userRole);
+            setRole(result.userRole);
+            const allowed = ROLE_META[result.userRole].allowedSections;
+            setActiveSection((prev) => (allowed.includes(prev) ? prev : allowed[0]));
+          }
+        }
+      } catch (err) {
+        console.error('Workspace load failed:', err);
+        setLoadError('Unable to reach workspace server. Please retry.');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [firebaseUser, previewMode, fetchWorkspaceBundle],
+  );
+
+  useEffect(() => {
+    if (!authReady || (!firebaseUser && previewMode === 'none')) return;
+    let cancelled = false;
+    fetchWorkspaceBundle(firebaseUser, previewMode)
+      .then((result) => {
+        if (cancelled) return;
+        if (result.error) {
+          setLoadError(result.error);
+        } else if (result.bundle) {
+          setBundle(result.bundle);
+          setLoadError('');
+          setSelectedBranchId('all');
+          if (result.userRole) {
+            if (firebaseUser) setServerRole(result.userRole);
+            setRole(result.userRole);
+            const allowed = ROLE_META[result.userRole].allowedSections;
+            setActiveSection(allowed[0]);
+          }
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.error('Workspace load failed:', err);
+        setLoadError('Unable to reach workspace server. Please retry.');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, firebaseUser, previewMode, fetchWorkspaceBundle]);
+
+  const canSwitchRole = firebaseUser ? serverRole === 'super_admin' : previewMode === 'admin';
+  const canSwitchTenant =
+    (firebaseUser ? serverRole === 'super_admin' : previewMode === 'admin') &&
+    role === 'super_admin';
+
+  function handleRoleChange(nextRole: UserRole) {
+    if (!canSwitchRole) return;
+    setRole(nextRole);
+    const meta = ROLE_META[nextRole];
+    if (meta.isBranchLocked && bundle && bundle.branches.length > 0 && selectedBranchId === 'all') {
+      // Lock branch-scoped staff to the primary branch in role demo view
+      setSelectedBranchId(bundle.branches[0].id);
+    } else if (!meta.isBranchLocked) {
+      setSelectedBranchId('all');
+    }
+    const allowed = meta.allowedSections;
+    if (!allowed.includes(activeSection)) {
+      setActiveSection(allowed[0]);
+    }
+  }
+
+  async function handleGoogleLogin() {
+    setAuthError('');
+    try {
+      await signInWithGoogle();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Google Sign-In was cancelled.';
+      setAuthError(msg);
+    }
+  }
+
+  async function runAction(
+    action: string,
+    payload: Record<string, unknown>,
+  ): Promise<{ ok: boolean; error?: string; warning?: string }> {
+    if (!bundle) return { ok: false, error: 'Workspace not ready.' };
+
+    // Authenticated user -> real PostgreSQL mutation via Firebase Admin verified route
+    if (firebaseUser) {
+      try {
+        const res = await authFetch('/api/workspace/action', {
+          method: 'POST',
+          body: JSON.stringify({
+            tenantId: bundle.activeTenantId,
+            action,
+            payload,
+          }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          warning?: string;
+          bundle?: WorkspaceBundle;
+        };
+        if (data.bundle) setBundle(data.bundle);
+        return { ok: Boolean(res.ok && data.ok), error: data.error, warning: data.warning };
+      } catch {
+        return { ok: false, error: 'Network error communicating with database.' };
+      }
+    }
+
+    // Interactive Preview Mode -> deterministic client-side state mirror using identical SRS pure rules
+    const tenant = bundle.tenants.find((t) => t.id === bundle.activeTenantId) ?? bundle.tenants[0];
+    const nowIso = new Date().toISOString();
+
+    if (action === 'register_member') {
+      const fullName = String(payload.fullName ?? '').trim();
+      const phone = String(payload.phone ?? '').trim();
+      const email = String(payload.email ?? '').trim();
+      const branchId = Number(payload.branchId);
+      const planId = Number(payload.planId);
+      const discountInr = Math.max(0, Number(payload.discountInr ?? 0));
+      const paymentMode = String(payload.paymentMode ?? 'UPI');
+      const paidNowInput = Number(payload.paidNowInr ?? -1);
+      const plan = bundle.plans.find((p) => p.id === planId) ?? bundle.plans[0];
+      const branch = bundle.branches.find((b) => b.id === branchId) ?? bundle.branches[0];
+      if (!fullName || !plan || !branch) {
+        return { ok: false, error: 'Name, plan, and branch are required.' };
+      }
+
+      const nextId = Math.max(0, ...bundle.members.map((m) => m.id)) + 1;
+      const prefix = tenant.invoicePrefix.split('/')[0] || 'MEM';
+      const memberCode = `${prefix}-${1001 + bundle.members.length}`;
+      const startDate = nowIso.slice(0, 10);
+      const endDate = calculateMembershipEndDate(startDate, plan.durationDays, 0);
+      const newMember = {
+        id: nextId,
+        tenantId: tenant.id,
+        branchId: branch.id,
+        memberCode,
+        qrToken: `${tenant.slug.toUpperCase()}:${memberCode}:${branch.code}`,
+        fullName,
+        gender: String(payload.gender ?? 'Prefer not to say'),
+        dob: '1995-01-01',
+        phone,
+        email,
+        address: branch.city,
+        emergencyContact: '',
+        status: 'Active',
+        planId: plan.id,
+        planName: plan.name,
+        startDate,
+        endDate,
+        frozenDays: 0,
+        assignedTrainerId: bundle.trainers[0]?.id ?? null,
+        healthNotes: String(payload.healthNotes ?? ''),
+        goals: String(payload.goals ?? 'General Fitness'),
+        weightKg: 70,
+        bodyFatPct: 18,
+      };
+
+      const gst = calculateGstInvoice({
+        subtotalInr: plan.priceInr + plan.joiningFeeInr,
+        discountInr,
+        gstRate: tenant.gstRate,
+      });
+      const paidInr =
+        paidNowInput >= 0 ? Math.min(gst.totalInr, Math.round(paidNowInput)) : gst.totalInr;
+      const balanceDueInr = Math.max(0, gst.totalInr - paidInr);
+      const invId = Math.max(0, ...bundle.invoices.map((i) => i.id)) + 1;
+      const invNumber = formatInvoiceNumber(tenant.invoicePrefix, bundle.invoices.length + 1);
+      const newInv = {
+        id: invId,
+        tenantId: tenant.id,
+        branchId: branch.id,
+        memberId: newMember.id,
+        memberName: newMember.fullName,
+        invoiceNumber: invNumber,
+        description: `${plan.name} (${plan.durationDays} Days)`,
+        category: 'Membership',
+        subtotalInr: plan.priceInr + plan.joiningFeeInr,
+        discountInr,
+        gstRate: tenant.gstRate,
+        gstAmountInr: gst.gstAmountInr,
+        totalInr: gst.totalInr,
+        paidInr,
+        balanceDueInr,
+        status: balanceDueInr === 0 ? 'Paid' : paidInr > 0 ? 'Partial' : 'Unpaid',
+        dueDate: startDate,
+        issuedAt: nowIso,
+      };
+      const newPay =
+        paidInr > 0
+          ? [
+              {
+                id: Math.max(0, ...bundle.payments.map((p) => p.id)) + 1,
+                tenantId: tenant.id,
+                branchId: branch.id,
+                invoiceId: newInv.id,
+                memberId: newMember.id,
+                amountInr: paidInr,
+                paymentMode,
+                referenceNo: `${paymentMode.slice(0, 3).toUpperCase()}-${Date.now().toString().slice(-6)}`,
+                type: 'Payment',
+                reason: 'New member registration',
+                approvedBy: ROLE_META[role].label,
+                recordedAt: nowIso,
+              },
+            ]
+          : [];
+
+      setBundle({
+        ...bundle,
+        members: [newMember, ...bundle.members],
+        invoices: [newInv, ...bundle.invoices],
+        payments: [...newPay, ...bundle.payments],
+      });
+      return { ok: true };
+    }
+
+    if (action === 'freeze_or_renew_member') {
+      const memberId = Number(payload.memberId);
+      const mode = String(payload.mode ?? 'freeze');
+      const days = Math.max(1, Number(payload.days ?? 14));
+      setBundle({
+        ...bundle,
+        members: bundle.members.map((m) =>
+          m.id === memberId
+            ? {
+                ...m,
+                status: mode === 'freeze' ? 'Frozen' : 'Active',
+                endDate: calculateMembershipEndDate(m.endDate, days, 0),
+                frozenDays: mode === 'freeze' ? m.frozenDays + days : m.frozenDays,
+              }
+            : m,
+        ),
+      });
+      return { ok: true };
+    }
+
+    if (action === 'check_in') {
+      const memberId = Number(payload.memberId);
+      const branchId = Number(payload.branchId);
+      const method = String(payload.method ?? 'QR');
+      const overrideReason = String(payload.overrideReason ?? '').trim();
+      const member = bundle.members.find((m) => m.id === memberId);
+      if (!member) return { ok: false, error: 'Member not found.' };
+      const dues = bundle.invoices
+        .filter((i) => i.memberId === member.id)
+        .reduce((s, i) => s + i.balanceDueInr, 0);
+      const check = evaluateCheckInEligibility({
+        memberStatus: member.status,
+        balanceDueInr: dues,
+        overrideReason,
+        canOverride: ROLE_META[role].canOverrideCheckIn,
+      });
+      if (!check.allowed) return { ok: false, error: check.reason };
+      const targetBranchId = branchId || member.branchId;
+      const homeBranchName =
+        bundle.branches.find((b) => b.id === member.branchId)?.name ?? 'Home branch';
+      const checkInBranchName =
+        bundle.branches.find((b) => b.id === targetBranchId)?.name ?? homeBranchName;
+      const crossBranch = evaluateCrossBranchCheckIn({
+        memberHomeBranchId: member.branchId,
+        memberHomeBranchName: homeBranchName,
+        checkInBranchId: targetBranchId,
+        checkInBranchName,
+      });
+      const combinedWarning = [check.warning, crossBranch.visitingNotice]
+        .filter(Boolean)
+        .join(' · ');
+      const nextId = Math.max(0, ...bundle.attendance.map((a) => a.id)) + 1;
+      setBundle({
+        ...bundle,
+        attendance: [
+          {
+            id: nextId,
+            tenantId: tenant.id,
+            branchId: targetBranchId,
+            memberId: member.id,
+            memberCode: member.memberCode,
+            memberName: member.fullName,
+            checkInAt: nowIso,
+            checkOutAt: null,
+            method,
+            overrideReason,
+            statusWarning: combinedWarning,
+            isStaff: false,
+          },
+          ...bundle.attendance,
+        ],
+      });
+      return { ok: true, warning: combinedWarning };
+    }
+
+    if (action === 'check_out') {
+      const attendanceId = Number(payload.attendanceId);
+      setBundle({
+        ...bundle,
+        attendance: bundle.attendance.map((a) =>
+          a.id === attendanceId ? { ...a, checkOutAt: nowIso } : a,
+        ),
+      });
+      return { ok: true };
+    }
+
+    if (action === 'record_payment') {
+      const invoiceId = Number(payload.invoiceId);
+      const amountInr = Number(payload.amountInr);
+      const paymentMode = String(payload.paymentMode ?? 'UPI');
+      const type = String(payload.type ?? 'Payment') as 'Payment' | 'Refund' | 'Waiver';
+      const reason = String(payload.reason ?? '').trim();
+      const inv = bundle.invoices.find((i) => i.id === invoiceId);
+      if (!inv) return { ok: false, error: 'Invoice not found.' };
+
+      const calc = applyPaymentOrRefund({
+        totalInr: inv.totalInr,
+        currentPaidInr: inv.paidInr,
+        amountInr,
+        type,
+        refundApprovalLimitInr: 2000,
+        isAdmin: ROLE_META[role].canApproveHighRefund,
+      });
+      if (!calc.ok) return { ok: false, error: calc.error };
+
+      const nextPayId = Math.max(0, ...bundle.payments.map((p) => p.id)) + 1;
+      setBundle({
+        ...bundle,
+        invoices: bundle.invoices.map((i) =>
+          i.id === inv.id
+            ? { ...i, paidInr: calc.paidInr, balanceDueInr: calc.balanceDueInr, status: calc.status }
+            : i,
+        ),
+        payments: [
+          {
+            id: nextPayId,
+            tenantId: tenant.id,
+            branchId: inv.branchId,
+            invoiceId: inv.id,
+            memberId: inv.memberId,
+            amountInr: Math.round(amountInr),
+            paymentMode,
+            referenceNo: `${type.slice(0, 3).toUpperCase()}-${Date.now().toString().slice(-6)}`,
+            type,
+            reason: reason || `${type} recorded`,
+            approvedBy: ROLE_META[role].label,
+            recordedAt: nowIso,
+          },
+          ...bundle.payments,
+        ],
+      });
+      return { ok: true };
+    }
+
+    if (action === 'schedule_pt_session') {
+      const memberId = Number(payload.memberId);
+      const trainerId = Number(payload.trainerId);
+      const branchId = Number(payload.branchId);
+      const purchaseId = payload.purchaseId ? Number(payload.purchaseId) : null;
+      const sessionType = String(payload.sessionType ?? 'PT');
+      const mode = String(payload.mode ?? 'In-Person');
+      const scheduledDate = String(payload.scheduledDate ?? '');
+      const startTime = String(payload.startTime ?? '');
+      const endTime = String(payload.endTime ?? '');
+      const notes = String(payload.notes ?? '');
+
+      if (
+        hasBookingConflict(bundle.ptSessions, {
+          trainerId,
+          scheduledDate,
+          startTime,
+          endTime,
+        })
+      ) {
+        return { ok: false, error: 'Booking conflict detected for this trainer slot.' };
+      }
+
+      const member = bundle.members.find((m) => m.id === memberId);
+      const trainer = bundle.trainers.find((t) => t.id === trainerId);
+      if (!member || !trainer) return { ok: false, error: 'Member and specialist required.' };
+
+      const nextId = Math.max(0, ...bundle.ptSessions.map((s) => s.id)) + 1;
+      setBundle({
+        ...bundle,
+        ptSessions: [
+          {
+            id: nextId,
+            tenantId: tenant.id,
+            branchId: branchId || member.branchId,
+            purchaseId,
+            memberId: member.id,
+            memberName: member.fullName,
+            trainerId: trainer.id,
+            trainerName: trainer.fullName,
+            sessionType,
+            mode,
+            scheduledDate,
+            startTime,
+            endTime,
+            status: 'Scheduled',
+            notes,
+            workoutSummary: sessionType === 'PT' ? 'Personal Coaching' : 'Wellness Care',
+          },
+          ...bundle.ptSessions,
+        ],
+      });
+      return { ok: true };
+    }
+
+    if (action === 'update_pt_status') {
+      const sessionId = Number(payload.sessionId);
+      const nextStatus = String(payload.status) as
+        | 'Scheduled'
+        | 'Completed'
+        | 'Missed'
+        | 'Cancelled';
+      const target = bundle.ptSessions.find((s) => s.id === sessionId);
+      if (!target) return { ok: false, error: 'Session not found.' };
+
+      setBundle({
+        ...bundle,
+        ptSessions: bundle.ptSessions.map((s) =>
+          s.id === sessionId ? { ...s, status: nextStatus } : s,
+        ),
+        ptPurchases: bundle.ptPurchases.map((p) =>
+          target.purchaseId && p.id === target.purchaseId
+            ? {
+                ...p,
+                remainingSessions: deductPtSession(p.remainingSessions, target.status, nextStatus),
+              }
+            : p,
+        ),
+      });
+      return { ok: true };
+    }
+
+    if (action === 'create_branch') {
+      const nextId = Math.max(0, ...bundle.branches.map((b) => b.id)) + 1;
+      setBundle({
+        ...bundle,
+        branches: [
+          ...bundle.branches,
+          {
+            id: nextId,
+            tenantId: tenant.id,
+            code: String(payload.code ?? 'BLR-NEW').toUpperCase(),
+            name: String(payload.name ?? 'New Studio'),
+            address: String(payload.address ?? ''),
+            city: String(payload.city ?? 'Bengaluru'),
+            phone: String(payload.phone ?? '+91 80 4128 9500'),
+            timings: String(payload.timings ?? '06:00 AM – 10:00 PM'),
+            holidays: '26 Jan, 15 Aug, Diwali',
+            capacity: Number(payload.capacity ?? 75),
+            status: 'Open',
+          },
+        ],
+      });
+      return { ok: true };
+    }
+
+    if (action === 'update_website_cms') {
+      setBundle({
+        ...bundle,
+        tenants: bundle.tenants.map((t) =>
+          t.id === tenant.id
+            ? {
+                ...t,
+                websiteHeroTitle: String(payload.websiteHeroTitle ?? t.websiteHeroTitle),
+                websiteHeroSubtitle: String(payload.websiteHeroSubtitle ?? t.websiteHeroSubtitle),
+                websiteOfferBanner: String(payload.websiteOfferBanner ?? t.websiteOfferBanner),
+              }
+            : t,
+        ),
+      });
+      return { ok: true };
+    }
+
+    if (action === 'create_tenant') {
+      const nextId = Math.max(0, ...bundle.tenants.map((t) => t.id)) + 1;
+      const name = String(payload.name ?? 'New Gym');
+      const domain = String(payload.domain ?? 'newgym.indusfitclub.com');
+      const newTenant = {
+        id: nextId,
+        slug: name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+        name,
+        domain,
+        gstNumber: String(payload.gstNumber ?? '29AABCF1122K1Z3'),
+        gstRate: 18,
+        invoicePrefix: `${name.slice(0, 3).toUpperCase()}/26-27`,
+        currency: 'INR',
+        timezone: 'Asia/Kolkata',
+        status: 'Active',
+        planTier: 'Franchise Pro',
+        modulesJson: '{}',
+        websiteHeroTitle: `${name} — Athletic Training Studio`,
+        websiteHeroSubtitle: `Powered by indusfitclub multi-tenant software.`,
+        websiteOfferBanner: 'Founding memberships open.',
+      };
+      setBundle({
+        ...bundle,
+        tenants: [...bundle.tenants, newTenant],
+      });
+      return { ok: true };
+    }
+
+    if (action === 'toggle_tenant_status') {
+      const targetId = Number(payload.targetTenantId);
+      const nextStatus = String(payload.status ?? 'Active');
+      setBundle({
+        ...bundle,
+        tenants: bundle.tenants.map((t) =>
+          t.id === targetId ? { ...t, status: nextStatus } : t,
+        ),
+      });
+      return { ok: true };
+    }
+
+    if (action === 'save_assessment_draft' || action === 'submit_assessment') {
+      const isSubmit = action === 'submit_assessment';
+      const memberId = Number(payload.memberId);
+      const assessmentType = String(payload.assessmentType ?? 'PARQ');
+      const assessmentDate = String(payload.assessmentDate ?? nowIso.slice(0, 10));
+      const formData = (payload.formData ?? {}) as Record<string, unknown>;
+      const member = bundle.members.find((m) => m.id === memberId);
+      if (!member) return { ok: false, error: 'Member not found.' };
+
+      const existing = bundle.assessments.filter(
+        (a) => a.memberId === member.id && a.assessmentType === assessmentType,
+      );
+      const nextVersion = (existing[0]?.version ?? 0) + 1;
+      const nextId = Math.max(0, ...bundle.assessments.map((a) => a.id)) + 1;
+
+      let status = isSubmit ? 'Under Review' : 'In Progress';
+      let clearance = 'Pending';
+      let flagged = false;
+      let parqAns: {
+        q1HeartCondition: boolean;
+        q2ChestPainActivity: boolean;
+        q3ChestPainRest: boolean;
+        q4DizzinessBalance: boolean;
+        q5BoneJoint: boolean;
+        q6PrescriptionDrugs: boolean;
+        q7OtherReason: boolean;
+      } | null = null;
+
+      if (assessmentType === 'PARQ') {
+        const raw = (formData.answers ?? {}) as Record<string, unknown>;
+        parqAns = {
+          q1HeartCondition: Boolean(raw.q1HeartCondition),
+          q2ChestPainActivity: Boolean(raw.q2ChestPainActivity),
+          q3ChestPainRest: Boolean(raw.q3ChestPainRest),
+          q4DizzinessBalance: Boolean(raw.q4DizzinessBalance),
+          q5BoneJoint: Boolean(raw.q5BoneJoint),
+          q6PrescriptionDrugs: Boolean(raw.q6PrescriptionDrugs),
+          q7OtherReason: Boolean(raw.q7OtherReason),
+        };
+        const ev = evaluateParqSubmission(parqAns);
+        flagged = ev.flaggedForReview;
+        if (isSubmit) {
+          status = ev.status;
+          clearance = ev.medicalClearanceStatus;
+        } else if (ev.flaggedForReview) {
+          clearance = 'Requires Medical Clearance';
+        }
+      }
+
+      const newRec = {
+        id: nextId,
+        tenantId: tenant.id,
+        branchId: member.branchId,
+        memberId: member.id,
+        trainerId: member.assignedTrainerId,
+        assessmentType,
+        version: nextVersion,
+        assessmentDate,
+        nextReassessmentDate: calculateNextReassessmentDate(
+          assessmentDate,
+          assessmentType === 'PARQ' ? 365 : 90,
+        ),
+        status,
+        medicalClearanceStatus: clearance,
+        flaggedForReview: flagged,
+        payloadJson: JSON.stringify(formData),
+        clientSignature: String(payload.clientSignature ?? ''),
+        clientSignedAt: isSubmit ? assessmentDate : '',
+        witnessSignature: String(payload.witnessSignature ?? ''),
+        consentAccepted: Boolean(payload.consentAccepted),
+        trainerSignature: '',
+        trainerSignedAt: '',
+        trainerNotes: '',
+        notes: String(payload.notes ?? ''),
+        submittedAt: isSubmit ? nowIso : null,
+        reviewedBy: '',
+        reviewedAt: null,
+        createdByEmail: `${role}@indusfitclub.com`,
+        createdByRole: role,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      const nextParqResponses =
+        isSubmit && assessmentType === 'PARQ' && parqAns
+          ? [
+              {
+                id: Math.max(0, ...bundle.parqResponses.map((r) => r.id)) + 1,
+                assessmentId: newRec.id,
+                tenantId: tenant.id,
+                memberId: member.id,
+                ...parqAns,
+                followupQuestionNumbers: String(formData.followupQuestionNumbers ?? ''),
+                followupExplanation: String(formData.followupExplanation ?? ''),
+                furtherMedicalEvaluationRequired:
+                  Boolean(formData.furtherMedicalEvaluationRequired) || flagged,
+                originalAnswersJson: JSON.stringify(parqAns),
+                createdAt: nowIso,
+              },
+              ...bundle.parqResponses,
+            ]
+          : bundle.parqResponses;
+
+      setBundle({
+        ...bundle,
+        assessments: [newRec, ...bundle.assessments],
+        parqResponses: nextParqResponses,
+      });
+      return { ok: true };
+    }
+
+    if (action === 'review_parq_assessment') {
+      const assessmentId = Number(payload.assessmentId);
+      const nextStatus = String(payload.status ?? 'Reviewed');
+      const clearance = String(payload.medicalClearanceStatus ?? 'Cleared');
+      const reviewNotes = String(payload.reviewNotes ?? '').trim();
+      const target = bundle.assessments.find((a) => a.id === assessmentId);
+      if (!target) return { ok: false, error: 'Assessment record not found.' };
+      const newRev = {
+        id: Math.max(0, ...bundle.parqReviews.map((r) => r.id)) + 1,
+        assessmentId: target.id,
+        tenantId: tenant.id,
+        memberId: target.memberId,
+        reviewerEmail: `${role}@indusfitclub.com`,
+        reviewerRole: role,
+        previousStatus: target.status,
+        nextStatus,
+        medicalClearanceStatus: clearance,
+        reviewNotes,
+        trainerVerificationSignature: String(payload.trainerSignature ?? ROLE_META[role].label),
+        createdAt: nowIso,
+      };
+      setBundle({
+        ...bundle,
+        assessments: bundle.assessments.map((a) =>
+          a.id === target.id
+            ? {
+                ...a,
+                status: nextStatus,
+                medicalClearanceStatus: clearance,
+                trainerNotes: reviewNotes,
+                trainerSignature: newRev.trainerVerificationSignature,
+                trainerSignedAt: nowIso.slice(0, 10),
+                reviewedBy: newRev.reviewerEmail,
+                reviewedAt: nowIso,
+              }
+            : a,
+        ),
+        parqReviews: [newRev, ...bundle.parqReviews],
+      });
+      return { ok: true };
+    }
+
+    if (action === 'save_trainer_observation') {
+      const assessmentId = Number(payload.assessmentId);
+      const trainerNotes = String(payload.trainerNotes ?? '');
+      const referral = Boolean(payload.referralRecommended);
+      setBundle({
+        ...bundle,
+        assessments: bundle.assessments.map((a) => {
+          if (a.id !== assessmentId) return a;
+          let parsed: Record<string, unknown> = {};
+          try {
+            parsed = JSON.parse(a.payloadJson) as Record<string, unknown>;
+          } catch {
+            parsed = {};
+          }
+          return {
+            ...a,
+            trainerNotes,
+            status: referral ? 'Requires Medical Clearance' : 'Reviewed',
+            medicalClearanceStatus: referral
+              ? 'Requires Medical Clearance'
+              : a.medicalClearanceStatus,
+            payloadJson: JSON.stringify({
+              ...parsed,
+              trainerObservations: trainerNotes,
+              cautionExercises: String(payload.cautionExercises ?? ''),
+              referralRecommended: referral,
+            }),
+            reviewedBy: `${role}@indusfitclub.com`,
+            reviewedAt: nowIso,
+          };
+        }),
+      });
+      return { ok: true };
+    }
+
+    if (action === 'save_fitness_assessment') {
+      const memberId = Number(payload.memberId);
+      const assessmentDate = String(payload.assessmentDate ?? nowIso.slice(0, 10));
+      const formData = (payload.formData ?? {}) as Record<string, unknown>;
+      const member = bundle.members.find((m) => m.id === memberId);
+      if (!member) return { ok: false, error: 'Member not found.' };
+      const existing = bundle.assessments.filter(
+        (a) => a.memberId === member.id && a.assessmentType === 'FITNESS_TEST',
+      );
+      const nextVersion = (existing[0]?.version ?? 0) + 1;
+      const nextId = Math.max(0, ...bundle.assessments.map((a) => a.id)) + 1;
+      const nextSnapId = Math.max(0, ...bundle.fitnessTestSnapshots.map((s) => s.id)) + 1;
+      const numOrNull = (v: unknown) =>
+        v === null || v === undefined || v === '' ? null : Number.isFinite(Number(v)) ? Number(v) : null;
+
+      const newRec = {
+        id: nextId,
+        tenantId: tenant.id,
+        branchId: member.branchId,
+        memberId: member.id,
+        trainerId: member.assignedTrainerId,
+        assessmentType: 'FITNESS_TEST',
+        version: nextVersion,
+        assessmentDate,
+        nextReassessmentDate: calculateNextReassessmentDate(assessmentDate, 90),
+        status: 'Completed',
+        medicalClearanceStatus: 'Cleared',
+        flaggedForReview: false,
+        payloadJson: JSON.stringify(formData),
+        clientSignature: '',
+        clientSignedAt: '',
+        witnessSignature: '',
+        consentAccepted: false,
+        trainerSignature: String(payload.trainerSignature ?? ROLE_META[role].label),
+        trainerSignedAt: assessmentDate,
+        trainerNotes: String(payload.trainerNotes ?? ''),
+        notes: '',
+        submittedAt: nowIso,
+        reviewedBy: `${role}@indusfitclub.com`,
+        reviewedAt: nowIso,
+        createdByEmail: `${role}@indusfitclub.com`,
+        createdByRole: role,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      const newSnap = {
+        id: nextSnapId,
+        assessmentId: nextId,
+        tenantId: tenant.id,
+        branchId: member.branchId,
+        memberId: member.id,
+        assessmentDate,
+        weightKg: numOrNull(formData.weightKg),
+        heightCm: numOrNull(formData.heightCm),
+        bmi: numOrNull(formData.bmi),
+        bmrKcal: numOrNull(formData.bmrKcal),
+        bodyFatPct: numOrNull(formData.bodyFatPct),
+        bodyFatMethod: String(formData.bodyFatMethod ?? 'Jackson-Pollock 3-Site'),
+        waistCm: numOrNull(formData.waistCm),
+        hipCm: numOrNull(formData.hipsCm),
+        waistHipRatio: numOrNull(formData.waistHipRatio),
+        restingHrBpm: numOrNull(formData.restingHrBpm),
+        exerciseHrBpm: numOrNull(formData.exerciseHrBpm),
+        systolicBp: numOrNull(formData.systolicBp),
+        diastolicBp: numOrNull(formData.diastolicBp),
+        balkeVo2Max: numOrNull(formData.balkeVo2Max),
+        rockportVo2Max: numOrNull(formData.rockportVo2Max),
+        mets: numOrNull(formData.mets),
+        flexorSec: numOrNull(formData.flexorSec),
+        extensorSec: numOrNull(formData.extensorSec),
+        sideBridgeRightSec: numOrNull(formData.sideBridgeRightSec),
+        sideBridgeLeftSec: numOrNull(formData.sideBridgeLeftSec),
+        plankSec: numOrNull(formData.plankSec),
+        squatReps: numOrNull(formData.squatReps),
+        storkStandSec: numOrNull(formData.storkStandSec),
+        rombergSec: numOrNull(formData.rombergSec),
+        recordedAt: nowIso,
+      };
+      setBundle({
+        ...bundle,
+        assessments: [newRec, ...bundle.assessments],
+        fitnessTestSnapshots: [newSnap, ...bundle.fitnessTestSnapshots],
+        members: bundle.members.map((m) =>
+          m.id === member.id
+            ? {
+                ...m,
+                weightKg: newSnap.weightKg ? Math.round(newSnap.weightKg) : m.weightKg,
+                bodyFatPct: newSnap.bodyFatPct ? Math.round(newSnap.bodyFatPct) : m.bodyFatPct,
+              }
+            : m,
+        ),
+      });
+      return { ok: true };
+    }
+
+    return { ok: false, error: 'Unsupported action.' };
+  }
+
+  const activeTenant = useMemo(() => {
+    if (!bundle) return null;
+    return bundle.tenants.find((t) => t.id === bundle.activeTenantId) ?? bundle.tenants[0] ?? null;
+  }, [bundle]);
+
+  const isMemberRole = role === 'member';
+
+  const currentMember = useMemo(() => {
+    if (!bundle || bundle.members.length === 0) return undefined;
+    if (firebaseUser?.email) {
+      const normalized = firebaseUser.email.trim().toLowerCase();
+      const byEmail = bundle.members.find(
+        (m) => m.email.trim().toLowerCase() === normalized,
+      );
+      if (byEmail) return byEmail;
+    }
+    return (
+      bundle.members.find((m) => bundle.ptPurchases.some((p) => p.memberId === m.id)) ??
+      bundle.members[0]
+    );
+  }, [bundle, firebaseUser]);
+
+  const currentMemberHomeBranch = useMemo(() => {
+    if (!bundle || !currentMember) return undefined;
+    return bundle.branches.find((b) => b.id === currentMember.branchId) ?? bundle.branches[0];
+  }, [bundle, currentMember]);
+
+  const todayVisitingBranchId = useMemo(() => {
+    if (!bundle || !currentMember) return null;
+    const todayIst = toIstDateKey(new Date().toISOString());
+    return getSameDayVisitingBranchId(
+      bundle.attendance,
+      currentMember.id,
+      currentMember.branchId,
+      todayIst,
+    );
+  }, [bundle, currentMember]);
+
+  const todayVisitingBranch = useMemo(() => {
+    if (!bundle || !todayVisitingBranchId) return undefined;
+    return bundle.branches.find((b) => b.id === todayVisitingBranchId);
+  }, [bundle, todayVisitingBranchId]);
+
+  const scopedMembers = useMemo(
+    () =>
+      bundle
+        ? scopeRecordsByTenantAndBranch(bundle.members, bundle.activeTenantId, selectedBranchId)
+        : [],
+    [bundle, selectedBranchId],
+  );
+  const scopedInvoices = useMemo(
+    () =>
+      bundle
+        ? scopeRecordsByTenantAndBranch(bundle.invoices, bundle.activeTenantId, selectedBranchId)
+        : [],
+    [bundle, selectedBranchId],
+  );
+  const scopedPayments = useMemo(
+    () =>
+      bundle
+        ? scopeRecordsByTenantAndBranch(bundle.payments, bundle.activeTenantId, selectedBranchId)
+        : [],
+    [bundle, selectedBranchId],
+  );
+  const scopedAttendance = useMemo(
+    () =>
+      bundle
+        ? scopeRecordsByTenantAndBranch(bundle.attendance, bundle.activeTenantId, selectedBranchId)
+        : [],
+    [bundle, selectedBranchId],
+  );
+  const scopedSessions = useMemo(
+    () =>
+      bundle
+        ? scopeRecordsByTenantAndBranch(bundle.ptSessions, bundle.activeTenantId, selectedBranchId)
+        : [],
+    [bundle, selectedBranchId],
+  );
+
+  // Strict member-level privacy scoping for Member role (both live & interactive preview)
+  const memberOwnInvoices = useMemo(
+    () =>
+      bundle && currentMember
+        ? bundle.invoices.filter((i) => i.memberId === currentMember.id)
+        : [],
+    [bundle, currentMember],
+  );
+  const memberOwnPayments = useMemo(
+    () =>
+      bundle && currentMember
+        ? bundle.payments.filter((p) => p.memberId === currentMember.id)
+        : [],
+    [bundle, currentMember],
+  );
+  const memberOwnAttendance = useMemo(
+    () =>
+      bundle && currentMember
+        ? bundle.attendance.filter((a) => a.memberId === currentMember.id)
+        : [],
+    [bundle, currentMember],
+  );
+  const memberOwnPtPurchases = useMemo(
+    () =>
+      bundle && currentMember
+        ? bundle.ptPurchases.filter((p) => p.memberId === currentMember.id)
+        : [],
+    [bundle, currentMember],
+  );
+  const memberOwnPtSessions = useMemo(
+    () =>
+      bundle && currentMember
+        ? bundle.ptSessions.filter((s) => s.memberId === currentMember.id)
+        : [],
+    [bundle, currentMember],
+  );
+
+  // Sign-In Gate when not authenticated and not in Preview Mode
+  if (authReady && !firebaseUser && previewMode === 'none') {
+    return (
+      <div className="min-h-screen bg-white flex flex-col">
+        <header className="border-b border-black/[0.08]">
+          <div className="mx-auto flex h-16 max-w-[1146px] items-center justify-between px-4 sm:px-6">
+            <Link
+              href="/"
+              className="font-display text-[20px] font-semibold tracking-[-0.025em] text-black"
+            >
+              {configuredClient.name}
+            </Link>
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1.5 text-[14px] font-medium text-[#24292F] hover:text-black"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Back to {configuredClient.domain}
+            </Link>
+          </div>
+        </header>
+
+        <main className="flex-1 flex items-center justify-center p-4 sm:p-6">
+          <div className="w-full max-w-md mainline-surface rounded-[16px] p-6 sm:p-8 space-y-6">
+            <div>
+              <p className="text-[12px] font-medium text-[#0550AE]">
+                {configuredClient.domain} · Member Portal
+              </p>
+              <h1 className="font-display mt-1.5 text-[26px] font-semibold tracking-[-0.025em] text-black">
+                Sign in to {configuredClient.name}
+              </h1>
+              <p className="mt-2 text-[14px] leading-[1.55] text-[#262626]">
+                Sign in with Google to access your {configuredClient.name} digital QR studio pass,
+                PT bookings, and GST tax receipts. Super Admin accounts automatically unlock full
+                club and website controls.
+              </p>
+            </div>
+
+            {authError && (
+              <p role="alert" className="rounded-[10px] bg-red-50 px-3.5 py-2.5 text-[13px] text-[#DC2626]">
+                {authError}
+              </p>
+            )}
+
+            <div className="space-y-3">
+              <button
+                type="button"
+                onClick={handleGoogleLogin}
+                className="mainline-btn-primary flex h-11 w-full items-center justify-center gap-2 rounded-[12px] text-[15px] font-medium"
+              >
+                <ShieldCheck className="h-4 w-4" />
+                Sign in with Google
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setRole('member');
+                  setActiveSection('member_home');
+                  setPreviewMode('member');
+                }}
+                className="mainline-btn-outline flex h-11 w-full items-center justify-center gap-2 rounded-[12px] text-[14px] font-medium"
+              >
+                Preview {configuredClient.name} Member App
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="border-t border-black/[0.08] pt-4 text-[12px] text-[#737373] space-y-2.5">
+              <p className="flex items-center gap-2 text-[#24292F] font-medium">
+                <Smartphone className="h-4 w-4 text-[#2667FF]" />
+                All member sign-ins belong strictly to {configuredClient.name}
+              </p>
+              <div className="flex items-center justify-between pt-1">
+                <span>Club staff or Super Admin?</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRole('super_admin');
+                    setActiveSection('overview');
+                    setPreviewMode('admin');
+                  }}
+                  className="font-medium text-[#0550AE] hover:underline"
+                >
+                  Open Super Admin Demo
+                </button>
+              </div>
+            </div>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  if (loading || !bundle || !activeTenant) {
+    return (
+      <div className="min-h-screen bg-white flex items-center justify-center p-6">
+        <div className="w-full max-w-md space-y-3 text-center">
+          {loadError ? (
+            <div className="mainline-surface rounded-[16px] p-6 space-y-3">
+              <p className="text-[14px] font-medium text-[#DC2626]">{loadError}</p>
+              <button
+                type="button"
+                onClick={() => void loadWorkspace()}
+                className="mainline-btn-primary h-10 rounded-[12px] px-4 text-[14px] font-medium"
+              >
+                Retry loading workspace
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="mx-auto h-8 w-40 rounded-[8px] bg-[#F4F4F5] animate-pulse" />
+              <p className="text-[13px] text-[#737373]">
+                Loading {activeTenant?.name ?? configuredClient.name} portal...
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const roleMeta = ROLE_META[role];
+
+  return (
+    <div className="min-h-screen bg-[#FAFAFA] text-black flex">
+      {/* Desktop Sidebar */}
+      <aside className="hidden md:flex md:w-[248px] md:flex-col md:fixed md:inset-y-0 bg-white border-r border-black/[0.08] z-30">
+        <div className="h-16 flex items-center justify-between px-5 border-b border-black/[0.08]">
+          <Link
+            href="/"
+            className="font-display text-[19px] font-semibold tracking-[-0.025em] text-black truncate"
+          >
+            {activeTenant.name}
+          </Link>
+        </div>
+
+        {/* Multi-Tenant Context Switcher (Super Admin Only) */}
+        {canSwitchTenant && bundle.tenants.length > 1 && (
+          <div className="px-4 pt-4">
+            <label htmlFor="desktop-tenant" className="block text-[11px] font-medium text-[#737373] mb-1">
+              Active gym client
+            </label>
+            <select
+              id="desktop-tenant"
+              value={String(bundle.activeTenantId)}
+              onChange={(e) => void loadWorkspace(Number(e.target.value))}
+              className="w-full h-9 rounded-[10px] border border-black/12 bg-[#FAFAFA] px-2.5 text-[13px] font-medium text-black focus:border-[#2667FF] focus:outline-none"
+            >
+              {bundle.tenants.map((t) => (
+                <option key={t.id} value={String(t.id)}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        <nav aria-label="Workspace navigation" className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
+          {roleMeta.allowedSections.map((sectionId) => {
+            const item = SECTION_LABELS[sectionId];
+            const Icon = item.icon;
+            const active = activeSection === sectionId;
+            return (
+              <button
+                key={sectionId}
+                type="button"
+                onClick={() => setActiveSection(sectionId)}
+                aria-current={active ? 'page' : undefined}
+                className={`flex w-full items-center gap-2.5 rounded-[12px] px-3 py-2.5 text-[14px] font-medium transition-colors duration-150 ${
+                  active
+                    ? 'bg-[#2667FF] text-white'
+                    : 'text-[#24292F] hover:bg-[#F4F4F5] hover:text-black'
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="border-t border-black/[0.08] p-4 space-y-2.5">
+          {canSwitchRole ? (
+            <div>
+              <label htmlFor="desktop-role" className="block text-[11px] font-medium text-[#737373] mb-1">
+                Role perspective (Super Admin)
+              </label>
+              <select
+                id="desktop-role"
+                value={role}
+                onChange={(e) => handleRoleChange(e.target.value as UserRole)}
+                className="w-full h-9 rounded-[10px] border border-black/12 bg-white px-2.5 text-[13px] text-black focus:border-[#2667FF] focus:outline-none"
+              >
+                {(Object.keys(ROLE_META) as UserRole[]).map((r) => (
+                  <option key={r} value={r}>
+                    {ROLE_META[r].label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <div className="text-[12px] text-[#737373]">
+              <p className="font-medium text-black">{activeTenant.name} Member</p>
+              <p className="truncate">{firebaseUser?.email ?? activeTenant.domain}</p>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between pt-1">
+            <Link
+              href="/"
+              className="text-[12px] font-medium text-[#0550AE] hover:underline"
+            >
+              Public website
+            </Link>
+            {firebaseUser ? (
+              <button
+                type="button"
+                onClick={() => void logOut()}
+                className="inline-flex items-center gap-1 text-[12px] text-[#737373] hover:text-black"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Sign out
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleGoogleLogin}
+                className="text-[12px] font-medium text-black hover:text-[#2667FF]"
+              >
+                Google Sign-In
+              </button>
+            )}
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content Shell */}
+      <div className="flex-1 md:pl-[248px] flex flex-col min-w-0">
+        {/* Desktop Top Bar */}
+        <header className="hidden md:flex sticky top-0 z-20 h-16 items-center justify-between gap-4 bg-white/90 backdrop-blur-md border-b border-black/[0.08] px-6">
+          <div className="flex items-center gap-3 text-[13px] text-[#24292F] min-w-0">
+            <Building2 className="h-4 w-4 text-[#2667FF] shrink-0" />
+            <span className="font-medium text-black whitespace-nowrap">{activeTenant.name}</span>
+            <span className="text-[#737373]">/</span>
+            <span className="truncate">{SECTION_LABELS[activeSection].label}</span>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            {isMemberRole ? (
+              <span className="text-[12px] text-[#24292F] whitespace-nowrap">
+                Home: <strong className="font-medium text-black">{currentMemberHomeBranch?.name ?? 'Studio'}</strong>
+                {todayVisitingBranch ? (
+                  <span className="text-[#0550AE]"> · Visiting {todayVisitingBranch.name} today</span>
+                ) : null}
+              </span>
+            ) : roleMeta.isBranchLocked ? (
+              <span className="text-[12px] text-[#24292F] whitespace-nowrap">
+                Branch scope:{' '}
+                <strong className="font-medium text-black">
+                  {bundle.branches.find((b) => b.id === selectedBranchId)?.name ??
+                    bundle.branches[0]?.name ??
+                    'Assigned Branch'}
+                </strong>
+              </span>
+            ) : (
+              <>
+                <label htmlFor="header-branch-filter" className="sr-only">
+                  Filter branch
+                </label>
+                <select
+                  id="header-branch-filter"
+                  value={String(selectedBranchId)}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setSelectedBranchId(v === 'all' ? 'all' : Number(v));
+                  }}
+                  className="h-9 rounded-[10px] border border-black/15 bg-white px-3 text-[13px] text-black focus:border-[#2667FF] focus:outline-none"
+                >
+                  <option value="all">All branches ({bundle.branches.length})</option>
+                  {bundle.branches.map((b) => (
+                    <option key={b.id} value={String(b.id)}>
+                      {b.name} ({b.code})
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
+
+            <span className="text-[12px] text-[#737373] whitespace-nowrap">
+              {firebaseUser ? firebaseUser.email : `Preview · ${roleMeta.shortLabel}`}
+            </span>
+          </div>
+        </header>
+
+        {/* Compact Native-Style Mobile App Top Bar (52px, respects 15% sticky cap with bottom tray) */}
+        <header className="md:hidden sticky top-0 z-20 h-[52px] flex items-center justify-between gap-2 bg-white/88 backdrop-blur-xl border-b border-black/[0.08] px-4">
+          <div className="min-w-0">
+            <p className="font-display text-[16px] font-semibold tracking-[-0.025em] text-black truncate">
+              {activeTenant.name}
+            </p>
+            <p className="text-[11px] text-[#737373] truncate">
+              {roleMeta.shortLabel} ·{' '}
+              {isMemberRole
+                ? currentMemberHomeBranch?.name ?? 'Home studio'
+                : selectedBranchId === 'all'
+                  ? `${bundle.branches.length} branches`
+                  : bundle.branches.find((b) => b.id === selectedBranchId)?.code ?? 'Branch'}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {firebaseUser ? (
+              <button
+                type="button"
+                onClick={() => void logOut()}
+                aria-label="Sign out"
+                className="mainline-btn-outline flex h-9 items-center gap-1 rounded-[10px] px-2.5 text-[12px] font-medium"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Exit
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleGoogleLogin}
+                className="mainline-btn-primary h-9 rounded-[10px] px-3 text-[12px] font-medium whitespace-nowrap"
+              >
+                Sync Google
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* Main Workspace Canvas (safe bottom padding for mobile Liquid Glass Tray) */}
+        <main className="flex-1 mx-auto w-full max-w-[1146px] px-4 sm:px-6 pt-5 sm:pt-6 pb-28 md:pb-10">
+          {activeSection === 'overview' && (
+            <PortalOverviewView
+              tenant={activeTenant}
+              branches={bundle.branches}
+              members={scopedMembers}
+              allMembers={bundle.members}
+              invoices={scopedInvoices}
+              attendance={scopedAttendance}
+              ptSessions={scopedSessions}
+              onNavigate={setActiveSection}
+            />
+          )}
+
+          {activeSection === 'checkin' && (
+            <PortalCheckInView
+              branches={bundle.branches}
+              activeBranchFilter={selectedBranchId}
+              allMembers={bundle.members}
+              allInvoices={bundle.invoices}
+              attendance={scopedAttendance}
+              canOverride={roleMeta.canOverrideCheckIn}
+              onCheckIn={(p) => runAction('check_in', p)}
+              onCheckOut={async (attendanceId) => {
+                await runAction('check_out', { attendanceId });
+              }}
+            />
+          )}
+
+          {toastMsg && (
+            <div className="mb-4 flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-900">
+              <span>{toastMsg}</span>
+              <button
+                type="button"
+                onClick={() => setToastMsg('')}
+                className="text-xs font-medium text-emerald-800 hover:underline"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {activeSection === 'members' && (
+            <PortalMembersView
+              tenant={activeTenant}
+              branches={bundle.branches}
+              plans={bundle.plans}
+              members={scopedMembers}
+              leads={bundle.leads}
+              invoices={scopedInvoices}
+              assessments={bundle.assessments}
+              canAccessSensitiveAssessments={roleMeta.canAccessSensitiveAssessments}
+              onOpenAssessments={(memberId) => {
+                setFocusedMemberId(memberId);
+                setActiveSection('assessments');
+              }}
+              onRegisterMember={(p) => runAction('register_member', p)}
+              onFreezeOrRenew={(p) => runAction('freeze_or_renew_member', p)}
+            />
+          )}
+
+          {activeSection === 'assessments' && (
+            <PortalAssessmentsView
+              role={role}
+              actorName={firebaseUser?.displayName || ROLE_META[role].label}
+              gymName={activeTenant.name}
+              members={isMemberRole && currentMember ? [currentMember] : scopedMembers}
+              branches={bundle.branches}
+              trainers={bundle.trainers}
+              ptPurchases={isMemberRole ? memberOwnPtPurchases : bundle.ptPurchases}
+              assessments={
+                isMemberRole && currentMember
+                  ? bundle.assessments.filter((a) => a.memberId === currentMember.id)
+                  : bundle.assessments
+              }
+              parqResponses={
+                isMemberRole && currentMember
+                  ? bundle.parqResponses.filter((r) => r.memberId === currentMember.id)
+                  : bundle.parqResponses
+              }
+              parqReviews={
+                isMemberRole && currentMember
+                  ? bundle.parqReviews.filter((r) => r.memberId === currentMember.id)
+                  : bundle.parqReviews
+              }
+              fitnessSnapshots={
+                isMemberRole && currentMember
+                  ? bundle.fitnessTestSnapshots.filter((s) => s.memberId === currentMember.id)
+                  : bundle.fitnessTestSnapshots
+              }
+              focusedMemberId={
+                isMemberRole && currentMember ? currentMember.id : focusedMemberId
+              }
+              onSelectMemberId={setFocusedMemberId}
+              busy={assessmentBusy}
+              onAction={async (action, payload, msg) => {
+                setAssessmentBusy(true);
+                const res = await runAction(action, payload);
+                setAssessmentBusy(false);
+                if (res.ok) {
+                  setToastMsg(msg);
+                } else {
+                  setToastMsg(res.error ?? 'Could not save assessment.');
+                }
+                return res.ok;
+              }}
+            />
+          )}
+
+          {activeSection === 'billing' && (
+            <PortalBillingView
+              tenant={activeTenant}
+              invoices={isMemberRole ? memberOwnInvoices : scopedInvoices}
+              payments={isMemberRole ? memberOwnPayments : scopedPayments}
+              canApproveHighRefund={!isMemberRole && roleMeta.canApproveHighRefund}
+              isMemberView={isMemberRole}
+              memberName={currentMember?.fullName}
+              memberHomeBranchName={currentMemberHomeBranch?.name}
+              onRecordPayment={(p) => runAction('record_payment', p)}
+            />
+          )}
+
+          {(activeSection === 'pt' || activeSection === 'consultations') && (
+            <PortalPtAndConsultationsView
+              modeView={activeSection === 'consultations' ? 'consultations' : 'pt'}
+              branches={bundle.branches}
+              members={isMemberRole && currentMember ? [currentMember] : scopedMembers}
+              trainers={bundle.trainers}
+              ptPackages={bundle.ptPackages}
+              ptPurchases={isMemberRole ? memberOwnPtPurchases : bundle.ptPurchases}
+              ptSessions={isMemberRole ? memberOwnPtSessions : scopedSessions}
+              isMemberView={isMemberRole}
+              currentMember={currentMember}
+              todayVisitingBranchId={todayVisitingBranchId}
+              onScheduleSession={(p) => runAction('schedule_pt_session', p)}
+              onUpdateSessionStatus={(p) => runAction('update_pt_status', p)}
+            />
+          )}
+
+          {activeSection === 'branches' && (
+            <PortalBranchesCmsView
+              tenant={activeTenant}
+              branches={bundle.branches}
+              plans={bundle.plans}
+              onCreateBranch={(p) => runAction('create_branch', p)}
+              onUpdateWebsiteCms={(p) => runAction('update_website_cms', p)}
+            />
+          )}
+
+          {activeSection === 'reports' && (
+            <PortalReportsView
+              tenant={activeTenant}
+              branches={bundle.branches}
+              members={scopedMembers}
+              invoices={scopedInvoices}
+              payments={scopedPayments}
+              trainers={bundle.trainers}
+            />
+          )}
+
+          {activeSection === 'tenants' && (
+            <PortalTenantsView
+              tenants={bundle.tenants}
+              activeTenantId={bundle.activeTenantId}
+              auditLogs={bundle.auditLogs}
+              onSwitchTenant={(tid) => void loadWorkspace(tid)}
+              onCreateTenant={(p) => runAction('create_tenant', p)}
+              onToggleTenantStatus={async (targetTenantId, status) => {
+                await runAction('toggle_tenant_status', { targetTenantId, status });
+              }}
+            />
+          )}
+
+          {activeSection === 'member_home' && (
+            <PortalMemberHomeView
+              tenant={activeTenant}
+              branches={bundle.branches}
+              member={currentMember}
+              todayVisitingBranchId={todayVisitingBranchId}
+              invoices={memberOwnInvoices}
+              attendance={memberOwnAttendance}
+              ptPurchases={memberOwnPtPurchases}
+              ptSessions={memberOwnPtSessions}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Signature Apple Liquid Glass Mobile App Bottom Menu Tray */}
+      <LiquidGlassBottomTray
+        activeSection={activeSection}
+        onSelectSection={setActiveSection}
+        role={role}
+        onChangeRole={handleRoleChange}
+        canSwitchRole={canSwitchRole}
+        canSwitchTenant={canSwitchTenant}
+        homeBranchLabel={currentMemberHomeBranch?.name}
+        branches={bundle.branches}
+        selectedBranchId={selectedBranchId}
+        onSelectBranch={setSelectedBranchId}
+        tenants={bundle.tenants}
+        activeTenantId={bundle.activeTenantId}
+        onSelectTenant={(tid) => void loadWorkspace(tid)}
+      />
+    </div>
+  );
+}

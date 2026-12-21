@@ -1,0 +1,1615 @@
+import { and, desc, eq, isNull } from 'drizzle-orm';
+import { db } from './index.ts';
+import {
+  assessments,
+  attendanceRecords,
+  auditLogs,
+  branches,
+  fitnessTestSnapshots,
+  invoices,
+  leads,
+  members,
+  membershipPlans,
+  parqResponses,
+  parqReviews,
+  payments,
+  ptPackages,
+  ptPurchases,
+  ptSessions,
+  tenants,
+  trainers,
+  users,
+} from './schema.ts';
+import { ensureSeeded } from './seed.ts';
+import {
+  getActiveClientSelector,
+  isSuperAdminEmail,
+  parseClientSelector,
+} from '../lib/client-config.ts';
+import {
+  applyPaymentOrRefund,
+  calculateGstInvoice,
+  calculateMembershipEndDate,
+  deductPtSession,
+  evaluateCheckInEligibility,
+  evaluateCrossBranchCheckIn,
+  formatInvoiceNumber,
+  hasBookingConflict,
+} from '../../lib/gym-rules';
+import {
+  calculateNextReassessmentDate,
+  evaluateParqSubmission,
+} from '../../lib/assessment-calc';
+import { PT_ONLY_ASSESSMENT_TYPES } from '../../lib/assessment-config';
+import type { UserRole, WorkspaceBundle } from '../../lib/types';
+
+function wrapDbError(context: string, error: unknown): never {
+  console.error(`Database error (${context}):`, error);
+  throw new Error('Database request could not be completed. Please try again.', { cause: error });
+}
+
+export async function resolveConfiguredTenant(overrideSelector?: string) {
+  await ensureSeeded();
+  const selector = overrideSelector
+    ? parseClientSelector(overrideSelector)
+    : getActiveClientSelector();
+
+  if (selector.tenantId !== null) {
+    const [byId] = await db
+      .select()
+      .from(tenants)
+      .where(eq(tenants.id, selector.tenantId))
+      .limit(1);
+    if (byId) return byId;
+  }
+
+  const [bySlug] = await db
+    .select()
+    .from(tenants)
+    .where(eq(tenants.slug, selector.slug))
+    .limit(1);
+  if (bySlug) return bySlug;
+
+  const [fallback] = await db.select().from(tenants).orderBy(tenants.id).limit(1);
+  if (!fallback) {
+    throw new Error('No gym client configured in database.');
+  }
+  return fallback;
+}
+
+export async function getPublicSiteData(overrideClientId?: string) {
+  try {
+    const activeTenant = await resolveConfiguredTenant(overrideClientId);
+
+    const [tenantBranches, tenantPlans, tenantTrainers, tenantMembers, tenantPtPackages] =
+      await Promise.all([
+        db
+          .select()
+          .from(branches)
+          .where(eq(branches.tenantId, activeTenant.id))
+          .orderBy(branches.id),
+        db
+          .select()
+          .from(membershipPlans)
+          .where(
+            and(
+              eq(membershipPlans.tenantId, activeTenant.id),
+              eq(membershipPlans.isActive, true),
+            ),
+          )
+          .orderBy(membershipPlans.priceInr),
+        db
+          .select()
+          .from(trainers)
+          .where(
+            and(eq(trainers.tenantId, activeTenant.id), eq(trainers.isActive, true)),
+          )
+          .orderBy(trainers.id),
+        db
+          .select({ id: members.id, status: members.status })
+          .from(members)
+          .where(and(eq(members.tenantId, activeTenant.id), isNull(members.deletedAt))),
+        db
+          .select()
+          .from(ptPackages)
+          .where(eq(ptPackages.tenantId, activeTenant.id))
+          .orderBy(ptPackages.priceInr),
+      ]);
+
+    const totalCapacity = tenantBranches.reduce((sum, b) => sum + b.capacity, 0);
+
+    return {
+      tenant: activeTenant,
+      branches: tenantBranches,
+      plans: tenantPlans,
+      trainers: tenantTrainers,
+      ptPackages: tenantPtPackages,
+      stats: {
+        branchCount: tenantBranches.length,
+        activeMemberCount: tenantMembers.filter((m) => m.status === 'Active').length,
+        trainerCount: tenantTrainers.length,
+        totalCapacity,
+      },
+    };
+  } catch (error) {
+    wrapDbError('getPublicSiteData', error);
+  }
+}
+
+export async function createPublicLead(input: {
+  fullName: string;
+  phone: string;
+  email: string;
+  interestedPlan: string;
+  preferredBranch: string;
+  notes?: string;
+}) {
+  try {
+    const tenant = await resolveConfiguredTenant();
+
+    const tenantBranches = await db
+      .select()
+      .from(branches)
+      .where(eq(branches.tenantId, tenant.id));
+    const matchedBranch =
+      tenantBranches.find((b) => b.name === input.preferredBranch) ?? tenantBranches[0];
+
+    const [created] = await db
+      .insert(leads)
+      .values({
+        tenantId: tenant.id,
+        branchId: matchedBranch?.id ?? null,
+        fullName: input.fullName.trim().slice(0, 120),
+        phone: input.phone.trim().slice(0, 32),
+        email: input.email.trim().toLowerCase().slice(0, 160),
+        interestedPlan: input.interestedPlan.trim().slice(0, 120),
+        preferredBranch: (matchedBranch?.name ?? input.preferredBranch).slice(0, 120),
+        source: 'Website',
+        status: 'New',
+        notes: (input.notes ?? '').trim().slice(0, 500),
+      })
+      .returning();
+
+    return created;
+  } catch (error) {
+    wrapDbError('createPublicLead', error);
+  }
+}
+
+export async function ensureMemberProfileForAuthUser(params: {
+  tenantId: number;
+  email: string;
+  name: string;
+}) {
+  const normalizedEmail = params.email.trim().toLowerCase();
+  const existing = await db
+    .select()
+    .from(members)
+    .where(
+      and(
+        eq(members.tenantId, params.tenantId),
+        eq(members.email, normalizedEmail),
+        isNull(members.deletedAt),
+      ),
+    )
+    .limit(1);
+
+  if (existing[0]) return existing[0];
+
+  const [tenant] = await db
+    .select()
+    .from(tenants)
+    .where(eq(tenants.id, params.tenantId))
+    .limit(1);
+  const [branch] = await db
+    .select()
+    .from(branches)
+    .where(eq(branches.tenantId, params.tenantId))
+    .orderBy(branches.id)
+    .limit(1);
+  const [plan] = await db
+    .select()
+    .from(membershipPlans)
+    .where(eq(membershipPlans.tenantId, params.tenantId))
+    .orderBy(membershipPlans.priceInr)
+    .limit(1);
+
+  if (!tenant || !branch) return null;
+
+  const tenantMembers = await db
+    .select({ id: members.id })
+    .from(members)
+    .where(eq(members.tenantId, params.tenantId));
+  const prefix = tenant.invoicePrefix.split('/')[0] || 'IFC';
+  const memberCode = `${prefix}-${1001 + tenantMembers.length}`;
+  const startDate = new Date().toISOString().slice(0, 10);
+  const endDate = calculateMembershipEndDate(startDate, 7, 0);
+
+  const [created] = await db
+    .insert(members)
+    .values({
+      tenantId: tenant.id,
+      branchId: branch.id,
+      memberCode,
+      qrToken: `${tenant.slug.toUpperCase()}:${memberCode}:${branch.code}`,
+      fullName: params.name || normalizedEmail.split('@')[0] || 'Gym Member',
+      gender: 'Prefer not to say',
+      phone: '+91 00000 00000',
+      email: normalizedEmail,
+      address: branch.city,
+      emergencyContact: '',
+      status: 'Active',
+      planId: plan?.id ?? null,
+      planName: '7-Day Club Guest Pass',
+      startDate,
+      endDate,
+      frozenDays: 0,
+      goals: 'Strength & General Fitness',
+      healthNotes: 'Self-registered via website member portal',
+    })
+    .returning();
+
+  return created;
+}
+
+export async function getOrCreateAuthUser(uid: string, email: string, name: string) {
+  try {
+    const activeTenant = await resolveConfiguredTenant();
+    const normalizedEmail = email.trim().toLowerCase();
+    const isSuperAdmin = isSuperAdminEmail(normalizedEmail);
+    const assignedRole: UserRole = isSuperAdmin ? 'super_admin' : 'member';
+    const displayName = name || normalizedEmail.split('@')[0] || 'Club Member';
+
+    const existing = await db
+      .select()
+      .from(users)
+      .where(eq(users.uid, uid))
+      .limit(1);
+
+    let userRow = existing[0];
+
+    if (!userRow) {
+      const [inserted] = await db
+        .insert(users)
+        .values({
+          uid,
+          tenantId: activeTenant.id,
+          name: displayName,
+          email: normalizedEmail,
+          role: assignedRole,
+        })
+        .onConflictDoUpdate({
+          target: users.uid,
+          set: {
+            email: normalizedEmail,
+            name: displayName,
+            ...(isSuperAdmin ? { role: 'super_admin' } : {}),
+          },
+        })
+        .returning();
+      userRow = inserted;
+    } else {
+      const nextRole = isSuperAdmin ? 'super_admin' : userRow.role;
+      const nextTenantId = isSuperAdmin ? userRow.tenantId : activeTenant.id;
+      const [updated] = await db
+        .update(users)
+        .set({
+          email: normalizedEmail,
+          name: displayName,
+          role: nextRole,
+          tenantId: nextTenantId,
+        })
+        .where(eq(users.id, userRow.id))
+        .returning();
+      userRow = updated ?? userRow;
+    }
+
+    if (userRow.role === 'member') {
+      await ensureMemberProfileForAuthUser({
+        tenantId: activeTenant.id,
+        email: normalizedEmail,
+        name: displayName,
+      });
+    }
+
+    return userRow;
+  } catch (error) {
+    wrapDbError('getOrCreateAuthUser', error);
+  }
+}
+
+export async function getWorkspaceBundle(
+  requestedTenantId?: number,
+  options?: {
+    role?: UserRole;
+    memberEmail?: string;
+    branchId?: number | null;
+    includeAllTenants?: boolean;
+  },
+): Promise<WorkspaceBundle> {
+  try {
+    const configuredTenant = await resolveConfiguredTenant();
+    const allTenants = await db.select().from(tenants).orderBy(tenants.id);
+    if (allTenants.length === 0) throw new Error('No tenants found.');
+
+    const canSwitchTenants = options?.includeAllTenants !== false;
+    const targetTenant = canSwitchTenants
+      ? (requestedTenantId
+          ? allTenants.find((t) => t.id === requestedTenantId)
+          : undefined) ?? configuredTenant
+      : allTenants.find((t) => t.id === (requestedTenantId ?? configuredTenant.id)) ??
+        configuredTenant;
+    const tid = targetTenant.id;
+
+    const [
+      tenantBranches,
+      tenantPlans,
+      tenantTrainers,
+      tenantMembers,
+      tenantInvoices,
+      tenantPayments,
+      tenantAttendance,
+      tenantPackages,
+      tenantPurchases,
+      tenantSessions,
+      tenantLeads,
+      tenantAudit,
+      tenantAssessments,
+      tenantParqResponses,
+      tenantParqReviews,
+      tenantSnapshots,
+    ] = await Promise.all([
+      db.select().from(branches).where(eq(branches.tenantId, tid)).orderBy(branches.id),
+      db
+        .select()
+        .from(membershipPlans)
+        .where(eq(membershipPlans.tenantId, tid))
+        .orderBy(membershipPlans.priceInr),
+      db.select().from(trainers).where(eq(trainers.tenantId, tid)).orderBy(trainers.id),
+      db
+        .select()
+        .from(members)
+        .where(and(eq(members.tenantId, tid), isNull(members.deletedAt)))
+        .orderBy(desc(members.id)),
+      db
+        .select()
+        .from(invoices)
+        .where(and(eq(invoices.tenantId, tid), isNull(invoices.deletedAt)))
+        .orderBy(desc(invoices.id)),
+      db
+        .select()
+        .from(payments)
+        .where(eq(payments.tenantId, tid))
+        .orderBy(desc(payments.id)),
+      db
+        .select()
+        .from(attendanceRecords)
+        .where(eq(attendanceRecords.tenantId, tid))
+        .orderBy(desc(attendanceRecords.checkInAt))
+        .limit(80),
+      db.select().from(ptPackages).where(eq(ptPackages.tenantId, tid)).orderBy(ptPackages.id),
+      db.select().from(ptPurchases).where(eq(ptPurchases.tenantId, tid)).orderBy(desc(ptPurchases.id)),
+      db.select().from(ptSessions).where(eq(ptSessions.tenantId, tid)).orderBy(desc(ptSessions.id)),
+      db.select().from(leads).where(eq(leads.tenantId, tid)).orderBy(desc(leads.id)),
+      db
+        .select()
+        .from(auditLogs)
+        .where(eq(auditLogs.tenantId, tid))
+        .orderBy(desc(auditLogs.id))
+        .limit(40),
+      db
+        .select()
+        .from(assessments)
+        .where(and(eq(assessments.tenantId, tid), isNull(assessments.deletedAt)))
+        .orderBy(desc(assessments.id)),
+      db
+        .select()
+        .from(parqResponses)
+        .where(eq(parqResponses.tenantId, tid))
+        .orderBy(desc(parqResponses.id)),
+      db
+        .select()
+        .from(parqReviews)
+        .where(eq(parqReviews.tenantId, tid))
+        .orderBy(desc(parqReviews.id)),
+      db
+        .select()
+        .from(fitnessTestSnapshots)
+        .where(eq(fitnessTestSnapshots.tenantId, tid))
+        .orderBy(desc(fitnessTestSnapshots.assessmentDate), desc(fitnessTestSnapshots.id)),
+    ]);
+
+    let scopedMembers = tenantMembers;
+    let scopedInvoices = tenantInvoices;
+    let scopedPayments = tenantPayments;
+    let scopedAttendance = tenantAttendance;
+    let scopedPurchases = tenantPurchases;
+    let scopedSessions = tenantSessions;
+    let scopedLeads = tenantLeads;
+    let scopedAudit = tenantAudit;
+    let scopedAssessments = tenantAssessments.map((a) => ({
+      ...a,
+      submittedAt: a.submittedAt ? a.submittedAt.toISOString() : null,
+      reviewedAt: a.reviewedAt ? a.reviewedAt.toISOString() : null,
+      createdAt: a.createdAt.toISOString(),
+      updatedAt: a.updatedAt.toISOString(),
+      isRedacted: false,
+    }));
+    let scopedParqResponses = tenantParqResponses.map((r) => ({
+      ...r,
+      createdAt: r.createdAt.toISOString(),
+    }));
+    let scopedParqReviews = tenantParqReviews.map((r) => ({
+      ...r,
+      createdAt: r.createdAt.toISOString(),
+    }));
+    let scopedSnapshots = tenantSnapshots.map((s) => ({
+      ...s,
+      recordedAt: s.recordedAt.toISOString(),
+    }));
+
+    const role = options?.role;
+    const assignedBranchId = options?.branchId ?? null;
+
+    // Strict member privacy scoping: authenticated members only receive their own records
+    if (role === 'member' && options?.memberEmail) {
+      const normalized = options.memberEmail.trim().toLowerCase();
+      const ownMember = tenantMembers.find(
+        (m) => m.email.trim().toLowerCase() === normalized,
+      );
+      if (ownMember) {
+        const isPtClient = tenantPurchases.some((p) => p.memberId === ownMember.id);
+        scopedMembers = [ownMember];
+        scopedInvoices = tenantInvoices.filter((i) => i.memberId === ownMember.id);
+        scopedPayments = tenantPayments.filter((p) => p.memberId === ownMember.id);
+        scopedAttendance = tenantAttendance.filter((a) => a.memberId === ownMember.id);
+        scopedPurchases = tenantPurchases.filter((p) => p.memberId === ownMember.id);
+        scopedSessions = tenantSessions.filter((s) => s.memberId === ownMember.id);
+        scopedAssessments = scopedAssessments.filter(
+          (a) =>
+            a.memberId === ownMember.id &&
+            (isPtClient || !PT_ONLY_ASSESSMENT_TYPES.includes(a.assessmentType as (typeof PT_ONLY_ASSESSMENT_TYPES)[number])),
+        );
+        scopedParqResponses = scopedParqResponses.filter((r) => r.memberId === ownMember.id);
+        scopedParqReviews = scopedParqReviews.filter((r) => r.memberId === ownMember.id);
+        scopedSnapshots = scopedSnapshots.filter((s) => s.memberId === ownMember.id);
+      } else {
+        scopedMembers = [];
+        scopedInvoices = [];
+        scopedPayments = [];
+        scopedAttendance = [];
+        scopedPurchases = [];
+        scopedSessions = [];
+        scopedAssessments = [];
+        scopedParqResponses = [];
+        scopedParqReviews = [];
+        scopedSnapshots = [];
+      }
+      scopedLeads = [];
+      scopedAudit = [];
+    } else if (role === 'front_desk') {
+      // Front Desk sees PAR-Q clearance status only; sensitive health answers and fitness test details are redacted.
+      scopedAssessments = scopedAssessments.map((a) => ({
+        ...a,
+        payloadJson: '{}',
+        trainerNotes: '',
+        notes: '',
+        isRedacted: true,
+      }));
+      scopedParqResponses = [];
+      scopedParqReviews = [];
+      scopedSnapshots = [];
+      scopedAudit = [];
+    } else if (
+      assignedBranchId &&
+      (role === 'branch_manager' || role === 'trainer' || role === 'consultant')
+    ) {
+      scopedMembers = tenantMembers.filter((m) => m.branchId === assignedBranchId);
+      scopedInvoices = tenantInvoices.filter((i) => i.branchId === assignedBranchId);
+      scopedPayments = tenantPayments.filter((p) => p.branchId === assignedBranchId);
+      scopedAttendance = tenantAttendance.filter((a) => a.branchId === assignedBranchId);
+      scopedPurchases = tenantPurchases.filter((p) => p.branchId === assignedBranchId);
+      scopedSessions = tenantSessions.filter((s) => s.branchId === assignedBranchId);
+      scopedAssessments = scopedAssessments.filter((a) => a.branchId === assignedBranchId);
+      const allowedMemberIds = new Set(scopedMembers.map((m) => m.id));
+      scopedParqResponses = scopedParqResponses.filter((r) => allowedMemberIds.has(r.memberId));
+      scopedParqReviews = scopedParqReviews.filter((r) => allowedMemberIds.has(r.memberId));
+      scopedSnapshots = scopedSnapshots.filter((s) => s.branchId === assignedBranchId);
+      scopedLeads = tenantLeads.filter((l) => l.branchId === assignedBranchId);
+      if (role === 'trainer' || role === 'consultant') {
+        scopedInvoices = [];
+        scopedPayments = [];
+        scopedAudit = [];
+      }
+    }
+
+    return {
+      tenants: canSwitchTenants ? allTenants : [targetTenant],
+      activeTenantId: tid,
+      branches: tenantBranches,
+      plans: tenantPlans,
+      trainers: tenantTrainers,
+      members: scopedMembers,
+      invoices: scopedInvoices.map((inv) => ({
+        ...inv,
+        issuedAt: inv.issuedAt.toISOString(),
+      })),
+      payments: scopedPayments.map((p) => ({
+        ...p,
+        recordedAt: p.recordedAt.toISOString(),
+      })),
+      attendance: scopedAttendance.map((a) => ({
+        ...a,
+        checkInAt: a.checkInAt.toISOString(),
+        checkOutAt: a.checkOutAt ? a.checkOutAt.toISOString() : null,
+      })),
+      ptPackages: tenantPackages,
+      ptPurchases: scopedPurchases,
+      ptSessions: scopedSessions,
+      leads: scopedLeads.map((l) => ({
+        ...l,
+        createdAt: l.createdAt.toISOString(),
+      })),
+      auditLogs: scopedAudit.map((al) => ({
+        ...al,
+        createdAt: al.createdAt.toISOString(),
+      })),
+      assessments: scopedAssessments,
+      parqResponses: scopedParqResponses,
+      parqReviews: scopedParqReviews,
+      fitnessTestSnapshots: scopedSnapshots,
+    };
+  } catch (error) {
+    wrapDbError('getWorkspaceBundle', error);
+  }
+}
+
+export async function executeWorkspaceMutation(
+  actor: { email: string; role: string },
+  tenantId: number,
+  action: string,
+  payload: Record<string, unknown>,
+) {
+  try {
+    await ensureSeeded();
+    const [tenant] = await db
+      .select()
+      .from(tenants)
+      .where(eq(tenants.id, tenantId))
+      .limit(1);
+    if (!tenant) throw new Error('Tenant not found.');
+
+    switch (action) {
+      case 'register_member': {
+        const fullName = String(payload.fullName ?? '').trim();
+        const phone = String(payload.phone ?? '').trim();
+        const email = String(payload.email ?? '').trim();
+        const branchId = Number(payload.branchId);
+        const planId = Number(payload.planId);
+        const discountInr = Math.max(0, Number(payload.discountInr ?? 0));
+        const paymentMode = String(payload.paymentMode ?? 'UPI');
+        const paidNowInput = Number(payload.paidNowInr ?? -1);
+        const startDate = String(payload.startDate ?? new Date().toISOString().slice(0, 10));
+
+        if (!fullName || !phone || !email) {
+          return { ok: false, error: 'Name, phone, and email are required.' };
+        }
+
+        const [plan] = await db
+          .select()
+          .from(membershipPlans)
+          .where(and(eq(membershipPlans.id, planId), eq(membershipPlans.tenantId, tenantId)))
+          .limit(1);
+        const [branch] = await db
+          .select()
+          .from(branches)
+          .where(and(eq(branches.id, branchId), eq(branches.tenantId, tenantId)))
+          .limit(1);
+        if (!plan || !branch) {
+          return { ok: false, error: 'Valid branch and membership plan are required.' };
+        }
+
+        const existingMembers = await db
+          .select({ id: members.id })
+          .from(members)
+          .where(eq(members.tenantId, tenantId));
+        const seq = existingMembers.length + 1001;
+        const prefix = tenant.invoicePrefix.split('/')[0] || 'MEM';
+        const memberCode = `${prefix}-${seq}`;
+        const endDate = calculateMembershipEndDate(startDate, plan.durationDays, 0);
+
+        const [createdMember] = await db
+          .insert(members)
+          .values({
+            tenantId,
+            branchId: branch.id,
+            memberCode,
+            qrToken: `${tenant.slug.toUpperCase()}:${memberCode}:${branch.code}`,
+            fullName,
+            gender: String(payload.gender ?? 'Prefer not to say'),
+            phone,
+            email,
+            address: String(payload.address ?? branch.city),
+            emergencyContact: String(payload.emergencyContact ?? ''),
+            status: 'Active',
+            planId: plan.id,
+            planName: plan.name,
+            startDate,
+            endDate,
+            frozenDays: 0,
+            goals: String(payload.goals ?? 'General Fitness'),
+            healthNotes: String(payload.healthNotes ?? ''),
+          })
+          .returning();
+
+        const gst = calculateGstInvoice({
+          subtotalInr: plan.priceInr + plan.joiningFeeInr,
+          discountInr,
+          gstRate: tenant.gstRate,
+        });
+        const existingInvoices = await db
+          .select({ id: invoices.id })
+          .from(invoices)
+          .where(eq(invoices.tenantId, tenantId));
+        const invoiceNumber = formatInvoiceNumber(
+          tenant.invoicePrefix,
+          existingInvoices.length + 1,
+        );
+        const paidInr =
+          paidNowInput >= 0 ? Math.min(gst.totalInr, Math.round(paidNowInput)) : gst.totalInr;
+        const balanceDueInr = Math.max(0, gst.totalInr - paidInr);
+        const invStatus = balanceDueInr === 0 ? 'Paid' : paidInr > 0 ? 'Partial' : 'Unpaid';
+
+        const [createdInvoice] = await db
+          .insert(invoices)
+          .values({
+            tenantId,
+            branchId: branch.id,
+            memberId: createdMember.id,
+            memberName: createdMember.fullName,
+            invoiceNumber,
+            description: `${plan.name} (${plan.durationDays} Days)`,
+            category: 'Membership',
+            subtotalInr: plan.priceInr + plan.joiningFeeInr,
+            discountInr,
+            gstRate: tenant.gstRate,
+            gstAmountInr: gst.gstAmountInr,
+            totalInr: gst.totalInr,
+            paidInr,
+            balanceDueInr,
+            status: invStatus,
+            dueDate: startDate,
+          })
+          .returning();
+
+        if (paidInr > 0) {
+          await db.insert(payments).values({
+            tenantId,
+            branchId: branch.id,
+            invoiceId: createdInvoice.id,
+            memberId: createdMember.id,
+            amountInr: paidInr,
+            paymentMode,
+            referenceNo: `${paymentMode.toUpperCase().slice(0, 3)}-${Date.now().toString().slice(-6)}`,
+            type: 'Payment',
+            reason: 'New member registration settlement',
+            approvedBy: actor.email,
+          });
+        }
+
+        await db.insert(auditLogs).values({
+          tenantId,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'MEMBER_REGISTERED',
+          entityType: 'Member',
+          entityId: memberCode,
+          details: `Registered ${fullName} on ${plan.name} (${invoiceNumber}, ₹${gst.totalInr}).`,
+        });
+
+        return { ok: true, member: createdMember, invoice: createdInvoice };
+      }
+
+      case 'freeze_or_renew_member': {
+        const memberId = Number(payload.memberId);
+        const mode = String(payload.mode ?? 'freeze');
+        const days = Math.max(1, Number(payload.days ?? 14));
+        const reason = String(payload.reason ?? 'Member request').trim();
+
+        const [member] = await db
+          .select()
+          .from(members)
+          .where(and(eq(members.id, memberId), eq(members.tenantId, tenantId)))
+          .limit(1);
+        if (!member) return { ok: false, error: 'Member not found.' };
+
+        const nextEndDate = calculateMembershipEndDate(member.endDate, days, 0);
+        const nextStatus = mode === 'freeze' ? 'Frozen' : 'Active';
+        const nextFrozenDays = mode === 'freeze' ? member.frozenDays + days : member.frozenDays;
+
+        await db
+          .update(members)
+          .set({ status: nextStatus, endDate: nextEndDate, frozenDays: nextFrozenDays })
+          .where(and(eq(members.id, member.id), eq(members.tenantId, tenantId)));
+
+        await db.insert(auditLogs).values({
+          tenantId,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: mode === 'freeze' ? 'MEMBERSHIP_FREEZE' : 'MEMBERSHIP_RENEW',
+          entityType: 'Member',
+          entityId: member.memberCode,
+          details: `${mode === 'freeze' ? 'Frozen' : 'Extended'} by ${days} days to ${nextEndDate}. Reason: ${reason}`,
+        });
+
+        return { ok: true };
+      }
+
+      case 'check_in': {
+        const memberId = Number(payload.memberId);
+        const branchId = Number(payload.branchId);
+        const method = String(payload.method ?? 'QR');
+        const overrideReason = String(payload.overrideReason ?? '').trim();
+
+        const [member] = await db
+          .select()
+          .from(members)
+          .where(and(eq(members.id, memberId), eq(members.tenantId, tenantId)))
+          .limit(1);
+        if (!member) return { ok: false, error: 'Member not found in active tenant.' };
+
+        const memberInvoices = await db
+          .select({ balanceDueInr: invoices.balanceDueInr })
+          .from(invoices)
+          .where(
+            and(
+              eq(invoices.tenantId, tenantId),
+              eq(invoices.memberId, member.id),
+              isNull(invoices.deletedAt),
+            ),
+          );
+        const totalDues = memberInvoices.reduce((acc, i) => acc + i.balanceDueInr, 0);
+
+        const eligibility = evaluateCheckInEligibility({
+          memberStatus: member.status,
+          balanceDueInr: totalDues,
+          overrideReason,
+          canOverride: true,
+        });
+        if (!eligibility.allowed) {
+          return { ok: false, error: eligibility.reason, requiresOverride: true };
+        }
+
+        const targetBranchId = branchId || member.branchId;
+        const tenantBranchRows = await db
+          .select({ id: branches.id, name: branches.name })
+          .from(branches)
+          .where(eq(branches.tenantId, tenantId));
+        const homeBranchName =
+          tenantBranchRows.find((b) => b.id === member.branchId)?.name ?? 'Home branch';
+        const checkInBranchName =
+          tenantBranchRows.find((b) => b.id === targetBranchId)?.name ?? homeBranchName;
+
+        const crossBranch = evaluateCrossBranchCheckIn({
+          memberHomeBranchId: member.branchId,
+          memberHomeBranchName: homeBranchName,
+          checkInBranchId: targetBranchId,
+          checkInBranchName,
+        });
+        const combinedWarning = [eligibility.warning, crossBranch.visitingNotice]
+          .filter(Boolean)
+          .join(' · ');
+
+        await db.insert(attendanceRecords).values({
+          tenantId,
+          branchId: targetBranchId,
+          memberId: member.id,
+          memberCode: member.memberCode,
+          memberName: member.fullName,
+          method,
+          overrideReason,
+          statusWarning: combinedWarning,
+          isStaff: false,
+        });
+
+        if (overrideReason) {
+          await db.insert(auditLogs).values({
+            tenantId,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: 'CHECKIN_OVERRIDE',
+            entityType: 'Attendance',
+            entityId: member.memberCode,
+            details: `Check-in override for ${member.fullName} (${member.status}) at ${checkInBranchName}: ${overrideReason}`,
+          });
+        }
+
+        return { ok: true, warning: combinedWarning };
+      }
+
+      case 'check_out': {
+        const attendanceId = Number(payload.attendanceId);
+        await db
+          .update(attendanceRecords)
+          .set({ checkOutAt: new Date() })
+          .where(
+            and(
+              eq(attendanceRecords.id, attendanceId),
+              eq(attendanceRecords.tenantId, tenantId),
+            ),
+          );
+        return { ok: true };
+      }
+
+      case 'record_payment': {
+        const invoiceId = Number(payload.invoiceId);
+        const amountInr = Number(payload.amountInr);
+        const paymentMode = String(payload.paymentMode ?? 'UPI');
+        const type = (String(payload.type ?? 'Payment') as 'Payment' | 'Refund' | 'Waiver');
+        const reason = String(payload.reason ?? '').trim();
+
+        const [inv] = await db
+          .select()
+          .from(invoices)
+          .where(and(eq(invoices.id, invoiceId), eq(invoices.tenantId, tenantId)))
+          .limit(1);
+        if (!inv) return { ok: false, error: 'Invoice not found.' };
+
+        const isAdmin = actor.role === 'super_admin' || actor.role === 'gym_owner';
+        const calc = applyPaymentOrRefund({
+          totalInr: inv.totalInr,
+          currentPaidInr: inv.paidInr,
+          amountInr,
+          type,
+          refundApprovalLimitInr: 2000,
+          isAdmin,
+        });
+        if (!calc.ok) {
+          return { ok: false, error: calc.error };
+        }
+
+        await db.insert(payments).values({
+          tenantId,
+          branchId: inv.branchId,
+          invoiceId: inv.id,
+          memberId: inv.memberId,
+          amountInr: Math.round(amountInr),
+          paymentMode,
+          referenceNo: `${type.slice(0, 3).toUpperCase()}-${Date.now().toString().slice(-6)}`,
+          type,
+          reason: reason || `${type} recorded`,
+          approvedBy: actor.email,
+        });
+
+        await db
+          .update(invoices)
+          .set({
+            paidInr: calc.paidInr,
+            balanceDueInr: calc.balanceDueInr,
+            status: calc.status,
+          })
+          .where(and(eq(invoices.id, inv.id), eq(invoices.tenantId, tenantId)));
+
+        await db.insert(auditLogs).values({
+          tenantId,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: `LEDGER_${type.toUpperCase()}`,
+          entityType: 'Invoice',
+          entityId: inv.invoiceNumber,
+          details: `${type} of ₹${Math.round(amountInr)} via ${paymentMode}. ${reason}`,
+        });
+
+        return { ok: true };
+      }
+
+      case 'schedule_pt_session': {
+        const memberId = Number(payload.memberId);
+        const trainerId = Number(payload.trainerId);
+        const branchId = Number(payload.branchId);
+        const purchaseId = payload.purchaseId ? Number(payload.purchaseId) : null;
+        const sessionType = String(payload.sessionType ?? 'PT');
+        const mode = String(payload.mode ?? 'In-Person');
+        const scheduledDate = String(payload.scheduledDate ?? '');
+        const startTime = String(payload.startTime ?? '');
+        const endTime = String(payload.endTime ?? '');
+        const notes = String(payload.notes ?? '').trim();
+
+        const [member] = await db
+          .select()
+          .from(members)
+          .where(and(eq(members.id, memberId), eq(members.tenantId, tenantId)))
+          .limit(1);
+        const [trainer] = await db
+          .select()
+          .from(trainers)
+          .where(and(eq(trainers.id, trainerId), eq(trainers.tenantId, tenantId)))
+          .limit(1);
+        if (!member || !trainer) {
+          return { ok: false, error: 'Valid member and trainer/consultant are required.' };
+        }
+
+        const existing = await db
+          .select()
+          .from(ptSessions)
+          .where(
+            and(
+              eq(ptSessions.tenantId, tenantId),
+              eq(ptSessions.trainerId, trainer.id),
+              eq(ptSessions.scheduledDate, scheduledDate),
+            ),
+          );
+        if (
+          hasBookingConflict(existing, {
+            trainerId: trainer.id,
+            scheduledDate,
+            startTime,
+            endTime,
+          })
+        ) {
+          return {
+            ok: false,
+            error: `Booking conflict: ${trainer.fullName} already has an overlapping slot on ${scheduledDate} (${startTime}–${endTime}).`,
+          };
+        }
+
+        await db.insert(ptSessions).values({
+          tenantId,
+          branchId: branchId || member.branchId,
+          purchaseId,
+          memberId: member.id,
+          memberName: member.fullName,
+          trainerId: trainer.id,
+          trainerName: trainer.fullName,
+          sessionType,
+          mode,
+          scheduledDate,
+          startTime,
+          endTime,
+          status: 'Scheduled',
+          notes,
+          workoutSummary: sessionType === 'PT' ? 'Personal Coaching Session' : 'Wellness Consultation',
+        });
+
+        return { ok: true };
+      }
+
+      case 'update_pt_status': {
+        const sessionId = Number(payload.sessionId);
+        const nextStatus = String(payload.status) as
+          | 'Scheduled'
+          | 'Completed'
+          | 'Missed'
+          | 'Cancelled';
+        const notes = payload.notes !== undefined ? String(payload.notes) : undefined;
+
+        const [session] = await db
+          .select()
+          .from(ptSessions)
+          .where(and(eq(ptSessions.id, sessionId), eq(ptSessions.tenantId, tenantId)))
+          .limit(1);
+        if (!session) return { ok: false, error: 'Session not found.' };
+
+        await db
+          .update(ptSessions)
+          .set({
+            status: nextStatus,
+            ...(notes !== undefined ? { notes } : {}),
+          })
+          .where(and(eq(ptSessions.id, session.id), eq(ptSessions.tenantId, tenantId)));
+
+        if (session.purchaseId) {
+          const [purchase] = await db
+            .select()
+            .from(ptPurchases)
+            .where(and(eq(ptPurchases.id, session.purchaseId), eq(ptPurchases.tenantId, tenantId)))
+            .limit(1);
+          if (purchase) {
+            const nextRem = deductPtSession(
+              purchase.remainingSessions,
+              session.status,
+              nextStatus,
+            );
+            await db
+              .update(ptPurchases)
+              .set({ remainingSessions: nextRem })
+              .where(eq(ptPurchases.id, purchase.id));
+          }
+        }
+
+        return { ok: true };
+      }
+
+      case 'create_branch': {
+        const name = String(payload.name ?? '').trim();
+        const code = String(payload.code ?? '').trim().toUpperCase();
+        const address = String(payload.address ?? '').trim();
+        const city = String(payload.city ?? '').trim();
+        const phone = String(payload.phone ?? '').trim();
+        const timings = String(payload.timings ?? '06:00 AM – 10:00 PM').trim();
+        const capacity = Math.max(10, Number(payload.capacity ?? 75));
+        if (!name || !code || !address) {
+          return { ok: false, error: 'Branch name, code, and address are required.' };
+        }
+        await db.insert(branches).values({
+          tenantId,
+          code,
+          name,
+          address,
+          city: city || 'Bengaluru',
+          phone: phone || '+91 80 4128 9900',
+          timings,
+          capacity,
+          status: 'Open',
+        });
+        return { ok: true };
+      }
+
+      case 'update_website_cms': {
+        const heroTitle = String(payload.websiteHeroTitle ?? '').trim();
+        const heroSubtitle = String(payload.websiteHeroSubtitle ?? '').trim();
+        const offerBanner = String(payload.websiteOfferBanner ?? '').trim();
+        if (!heroTitle) return { ok: false, error: 'Hero headline is required.' };
+        await db
+          .update(tenants)
+          .set({
+            websiteHeroTitle: heroTitle,
+            websiteHeroSubtitle: heroSubtitle,
+            websiteOfferBanner: offerBanner,
+          })
+          .where(eq(tenants.id, tenantId));
+        return { ok: true };
+      }
+
+      case 'create_tenant': {
+        const name = String(payload.name ?? '').trim();
+        const domain = String(payload.domain ?? '').trim().toLowerCase();
+        const gstNumber = String(payload.gstNumber ?? '29AABCI0000F1Z1').trim();
+        const city = String(payload.city ?? 'Bengaluru').trim();
+        if (!name || !domain) {
+          return { ok: false, error: 'Gym tenant name and domain are required.' };
+        }
+        const slug = name
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/(^-|-$)/g, '') + '-' + Date.now().toString().slice(-3);
+        const prefix = `${name.replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase() || 'GYM'}/26-27`;
+
+        const [createdTenant] = await db
+          .insert(tenants)
+          .values({
+            slug,
+            name,
+            domain,
+            gstNumber,
+            gstRate: 18,
+            invoicePrefix: prefix,
+            currency: 'INR',
+            timezone: 'Asia/Kolkata',
+            status: 'Active',
+            planTier: 'Franchise Pro',
+            modulesJson: JSON.stringify({
+              qrAttendance: true,
+              gstBilling: true,
+              ptPortal: true,
+              consultations: true,
+              websiteCms: true,
+            }),
+            websiteHeroTitle: `${name} — High-Performance Strength & Conditioning.`,
+            websiteHeroSubtitle: `Managed seamlessly across all ${name} branches.`,
+            websiteOfferBanner: 'Founding member offers now open.',
+          })
+          .returning();
+
+        await db.insert(branches).values({
+          tenantId: createdTenant.id,
+          code: `${prefix.slice(0, 3)}-HQ`,
+          name: `${name} Flagship`,
+          address: `Main Studio, ${city}`,
+          city,
+          phone: '+91 98000 00000',
+          timings: '06:00 AM – 10:00 PM (Mon–Sun)',
+          capacity: 80,
+          status: 'Open',
+        });
+
+        await db.insert(membershipPlans).values({
+          tenantId: createdTenant.id,
+          name: 'Quarterly All-Access',
+          planType: 'Quarterly',
+          durationDays: 90,
+          priceInr: 9500,
+          joiningFeeInr: 0,
+          taxRate: 18,
+          branchScope: 'All Branches',
+          accessRules: 'Full studio floor access',
+          addons: 'Digital QR Pass, Locker',
+          isActive: true,
+        });
+
+        await db.insert(auditLogs).values({
+          tenantId: createdTenant.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'TENANT_CREATED',
+          entityType: 'Tenant',
+          entityId: createdTenant.slug,
+          details: `Onboarded new gym client ${name} (${domain}).`,
+        });
+
+        return { ok: true, tenant: createdTenant };
+      }
+
+      case 'toggle_tenant_status': {
+        const targetId = Number(payload.targetTenantId);
+        const nextStatus = String(payload.status) === 'Suspended' ? 'Suspended' : 'Active';
+        await db
+          .update(tenants)
+          .set({ status: nextStatus })
+          .where(eq(tenants.id, targetId));
+        return { ok: true };
+      }
+
+      case 'save_assessment_draft':
+      case 'submit_assessment': {
+        const isSubmit = action === 'submit_assessment';
+        const memberId = Number(payload.memberId);
+        const assessmentType = String(payload.assessmentType ?? 'PARQ').trim().toUpperCase();
+        const allowedTypes = new Set([
+          'PARQ',
+          'LIFESTYLE_HEALTH',
+          'EXERCISE_ATTITUDE',
+          'MUSCULOSKELETAL',
+        ]);
+        if (!allowedTypes.has(assessmentType)) {
+          return { ok: false, error: 'Unsupported assessment form type.' };
+        }
+
+        const [member] = await db
+          .select()
+          .from(members)
+          .where(and(eq(members.id, memberId), eq(members.tenantId, tenantId)))
+          .limit(1);
+        if (!member) return { ok: false, error: 'Member not found.' };
+
+        if (PT_ONLY_ASSESSMENT_TYPES.includes(assessmentType as (typeof PT_ONLY_ASSESSMENT_TYPES)[number])) {
+          const memberPtPurchases = await db
+            .select({ id: ptPurchases.id })
+            .from(ptPurchases)
+            .where(and(eq(ptPurchases.tenantId, tenantId), eq(ptPurchases.memberId, member.id)))
+            .limit(1);
+          if (memberPtPurchases.length === 0 && actor.role === 'member') {
+            return {
+              ok: false,
+              error: 'This questionnaire is restricted to active Personal Training (PT) clients.',
+            };
+          }
+        }
+
+        const assessmentDate = String(
+          payload.assessmentDate ?? new Date().toISOString().slice(0, 10),
+        ).slice(0, 10);
+        const formData =
+          payload.formData && typeof payload.formData === 'object'
+            ? (payload.formData as Record<string, unknown>)
+            : {};
+        const clientSignature = String(payload.clientSignature ?? '').trim().slice(0, 160);
+        const witnessSignature = String(payload.witnessSignature ?? '').trim().slice(0, 160);
+        const consentAccepted = Boolean(payload.consentAccepted);
+        const notes = String(payload.notes ?? '').trim().slice(0, 1000);
+
+        if (isSubmit && !consentAccepted) {
+          return {
+            ok: false,
+            error: 'Please accept the declaration and consent acknowledgement before submitting.',
+          };
+        }
+        if (isSubmit && !clientSignature) {
+          return {
+            ok: false,
+            error: 'Please enter the client signature (full name) before submitting.',
+          };
+        }
+
+        const existingVersions = await db
+          .select({ id: assessments.id, version: assessments.version, status: assessments.status })
+          .from(assessments)
+          .where(
+            and(
+              eq(assessments.tenantId, tenantId),
+              eq(assessments.memberId, member.id),
+              eq(assessments.assessmentType, assessmentType),
+              isNull(assessments.deletedAt),
+            ),
+          )
+          .orderBy(desc(assessments.version));
+
+        const latestDraft = existingVersions.find(
+          (row) => row.status === 'In Progress' || row.status === 'Not Started',
+        );
+        const nextVersion = (existingVersions[0]?.version ?? 0) + 1;
+
+        let status = isSubmit ? 'Submitted' : 'In Progress';
+        let medicalClearanceStatus = 'Pending';
+        let flaggedForReview = false;
+        let parqEvalAnswers: {
+          q1HeartCondition: boolean;
+          q2ChestPainActivity: boolean;
+          q3ChestPainRest: boolean;
+          q4DizzinessBalance: boolean;
+          q5BoneJoint: boolean;
+          q6PrescriptionDrugs: boolean;
+          q7OtherReason: boolean;
+        } | null = null;
+
+        if (assessmentType === 'PARQ') {
+          const rawAns =
+            formData.answers && typeof formData.answers === 'object'
+              ? (formData.answers as Record<string, unknown>)
+              : {};
+          parqEvalAnswers = {
+            q1HeartCondition: Boolean(rawAns.q1HeartCondition),
+            q2ChestPainActivity: Boolean(rawAns.q2ChestPainActivity),
+            q3ChestPainRest: Boolean(rawAns.q3ChestPainRest),
+            q4DizzinessBalance: Boolean(rawAns.q4DizzinessBalance),
+            q5BoneJoint: Boolean(rawAns.q5BoneJoint),
+            q6PrescriptionDrugs: Boolean(rawAns.q6PrescriptionDrugs),
+            q7OtherReason: Boolean(rawAns.q7OtherReason),
+          };
+          const evalRes = evaluateParqSubmission(parqEvalAnswers);
+          flaggedForReview = evalRes.flaggedForReview;
+          if (isSubmit) {
+            status = evalRes.status;
+            medicalClearanceStatus = evalRes.medicalClearanceStatus;
+          } else if (evalRes.flaggedForReview) {
+            medicalClearanceStatus = 'Requires Medical Clearance';
+          }
+        } else if (isSubmit) {
+          status = 'Under Review';
+        }
+
+        const nextReassessmentDate = calculateNextReassessmentDate(
+          assessmentDate,
+          assessmentType === 'PARQ' ? 365 : 90,
+        );
+
+        let record;
+        if (latestDraft) {
+          // Only update an unsubmitted draft; never overwrite previously submitted records!
+          const [updated] = await db
+            .update(assessments)
+            .set({
+              assessmentDate,
+              nextReassessmentDate,
+              status,
+              medicalClearanceStatus,
+              flaggedForReview,
+              payloadJson: JSON.stringify(formData),
+              clientSignature,
+              clientSignedAt: isSubmit ? assessmentDate : '',
+              witnessSignature,
+              consentAccepted,
+              notes,
+              submittedAt: isSubmit ? new Date() : null,
+              updatedAt: new Date(),
+            })
+            .where(and(eq(assessments.id, latestDraft.id), eq(assessments.tenantId, tenantId)))
+            .returning();
+          record = updated;
+        } else {
+          const [inserted] = await db
+            .insert(assessments)
+            .values({
+              tenantId,
+              branchId: member.branchId,
+              memberId: member.id,
+              trainerId: member.assignedTrainerId,
+              assessmentType,
+              version: nextVersion,
+              assessmentDate,
+              nextReassessmentDate,
+              status,
+              medicalClearanceStatus,
+              flaggedForReview,
+              payloadJson: JSON.stringify(formData),
+              clientSignature,
+              clientSignedAt: isSubmit ? assessmentDate : '',
+              witnessSignature,
+              consentAccepted,
+              notes,
+              submittedAt: isSubmit ? new Date() : null,
+              createdByEmail: actor.email,
+              createdByRole: actor.role,
+            })
+            .returning();
+          record = inserted;
+        }
+
+        if (isSubmit && assessmentType === 'PARQ' && parqEvalAnswers && record) {
+          await db.insert(parqResponses).values({
+            assessmentId: record.id,
+            tenantId,
+            memberId: member.id,
+            ...parqEvalAnswers,
+            followupQuestionNumbers: String(formData.followupQuestionNumbers ?? '').slice(0, 80),
+            followupExplanation: String(formData.followupExplanation ?? '').slice(0, 2000),
+            furtherMedicalEvaluationRequired:
+              Boolean(formData.furtherMedicalEvaluationRequired) || flaggedForReview,
+            originalAnswersJson: JSON.stringify(parqEvalAnswers),
+          });
+        }
+
+        if (isSubmit && record) {
+          await db.insert(auditLogs).values({
+            tenantId,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: flaggedForReview ? 'PARQ_FLAGGED_MEDICAL_CLEARANCE' : 'ASSESSMENT_SUBMITTED',
+            entityType: 'Assessment',
+            entityId: `${member.memberCode}:${assessmentType}:v${record.version}`,
+            details: `${assessmentType} v${record.version} submitted for ${member.fullName}. Status: ${status}. Clearance: ${medicalClearanceStatus}.`,
+          });
+        }
+
+        return { ok: true, assessment: record };
+      }
+
+      case 'review_parq_assessment': {
+        const assessmentId = Number(payload.assessmentId);
+        const nextStatus = String(payload.status ?? 'Reviewed').trim();
+        const clearance = String(payload.medicalClearanceStatus ?? 'Under Review').trim();
+        const reviewNotes = String(payload.reviewNotes ?? '').trim().slice(0, 2000);
+        const trainerSig = String(payload.trainerSignature ?? '').trim().slice(0, 160);
+
+        const [existing] = await db
+          .select()
+          .from(assessments)
+          .where(and(eq(assessments.id, assessmentId), eq(assessments.tenantId, tenantId)))
+          .limit(1);
+        if (!existing) return { ok: false, error: 'Assessment record not found.' };
+
+        const [member] = await db
+          .select({ fullName: members.fullName, memberCode: members.memberCode })
+          .from(members)
+          .where(eq(members.id, existing.memberId))
+          .limit(1);
+
+        if (!reviewNotes) {
+          return { ok: false, error: 'Review notes are required for audit traceability.' };
+        }
+
+        await db.insert(parqReviews).values({
+          assessmentId: existing.id,
+          tenantId,
+          memberId: existing.memberId,
+          reviewerEmail: actor.email,
+          reviewerRole: actor.role,
+          previousStatus: existing.status,
+          nextStatus,
+          medicalClearanceStatus: clearance,
+          reviewNotes,
+          trainerVerificationSignature: trainerSig || actor.email,
+        });
+
+        await db
+          .update(assessments)
+          .set({
+            status: nextStatus,
+            medicalClearanceStatus: clearance,
+            trainerNotes: reviewNotes,
+            trainerSignature: trainerSig || existing.trainerSignature,
+            trainerSignedAt: new Date().toISOString().slice(0, 10),
+            reviewedBy: actor.email,
+            reviewedAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(and(eq(assessments.id, existing.id), eq(assessments.tenantId, tenantId)));
+
+        await db.insert(auditLogs).values({
+          tenantId,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'PARQ_MANUAL_REVIEW',
+          entityType: 'Assessment',
+          entityId: `${member?.memberCode ?? existing.memberId}:${existing.assessmentType}:v${existing.version}`,
+          details: `Manual review by ${actor.email} (${actor.role}): ${existing.status} -> ${nextStatus}, clearance: ${clearance}. Original responses preserved immutably.`,
+        });
+
+        return { ok: true };
+      }
+
+      case 'save_trainer_observation': {
+        const assessmentId = Number(payload.assessmentId);
+        const trainerNotes = String(payload.trainerNotes ?? '').trim().slice(0, 2000);
+        const cautionExercises = String(payload.cautionExercises ?? '').trim().slice(0, 1000);
+        const movementLimitations = String(payload.movementLimitations ?? '').trim().slice(0, 1000);
+        const referralRecommended = Boolean(payload.referralRecommended);
+        const trainerSig = String(payload.trainerSignature ?? actor.email).trim().slice(0, 160);
+
+        const [existing] = await db
+          .select()
+          .from(assessments)
+          .where(and(eq(assessments.id, assessmentId), eq(assessments.tenantId, tenantId)))
+          .limit(1);
+        if (!existing) return { ok: false, error: 'Assessment record not found.' };
+
+        let parsed: Record<string, unknown> = {};
+        try {
+          parsed = JSON.parse(existing.payloadJson) as Record<string, unknown>;
+        } catch {
+          parsed = {};
+        }
+
+        const mergedPayload = {
+          ...parsed,
+          trainerObservations: trainerNotes,
+          cautionExercises,
+          movementLimitations: movementLimitations || parsed.movementLimitations || '',
+          referralRecommended,
+        };
+
+        await db
+          .update(assessments)
+          .set({
+            payloadJson: JSON.stringify(mergedPayload),
+            trainerNotes,
+            trainerSignature: trainerSig,
+            trainerSignedAt: new Date().toISOString().slice(0, 10),
+            status: referralRecommended ? 'Requires Medical Clearance' : 'Reviewed',
+            medicalClearanceStatus: referralRecommended
+              ? 'Requires Medical Clearance'
+              : existing.medicalClearanceStatus,
+            reviewedBy: actor.email,
+            reviewedAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(and(eq(assessments.id, existing.id), eq(assessments.tenantId, tenantId)));
+
+        await db.insert(auditLogs).values({
+          tenantId,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'TRAINER_OBSERVATION_SAVED',
+          entityType: 'Assessment',
+          entityId: `${existing.assessmentType}:v${existing.version}`,
+          details: `Trainer observations updated by ${actor.email}. Healthcare referral flagged: ${referralRecommended ? 'Yes' : 'No'}.`,
+        });
+
+        return { ok: true };
+      }
+
+      case 'save_fitness_assessment': {
+        const memberId = Number(payload.memberId);
+        const assessmentDate = String(
+          payload.assessmentDate ?? new Date().toISOString().slice(0, 10),
+        ).slice(0, 10);
+        const formData =
+          payload.formData && typeof payload.formData === 'object'
+            ? (payload.formData as Record<string, unknown>)
+            : {};
+        const trainerNotes = String(payload.trainerNotes ?? '').trim().slice(0, 2000);
+        const trainerSignature = String(payload.trainerSignature ?? actor.email).trim().slice(0, 160);
+
+        const [member] = await db
+          .select()
+          .from(members)
+          .where(and(eq(members.id, memberId), eq(members.tenantId, tenantId)))
+          .limit(1);
+        if (!member) return { ok: false, error: 'Member not found.' };
+
+        const existingVersions = await db
+          .select({ version: assessments.version })
+          .from(assessments)
+          .where(
+            and(
+              eq(assessments.tenantId, tenantId),
+              eq(assessments.memberId, member.id),
+              eq(assessments.assessmentType, 'FITNESS_TEST'),
+              isNull(assessments.deletedAt),
+            ),
+          )
+          .orderBy(desc(assessments.version));
+        const nextVersion = (existingVersions[0]?.version ?? 0) + 1;
+        const nextReassessmentDate = calculateNextReassessmentDate(assessmentDate, 90);
+
+        const numOrNull = (val: unknown): number | null => {
+          if (val === null || val === undefined || val === '') return null;
+          const n = Number(val);
+          return Number.isFinite(n) ? n : null;
+        };
+        const intOrNull = (val: unknown): number | null => {
+          const n = numOrNull(val);
+          return n !== null ? Math.round(n) : null;
+        };
+
+        const [created] = await db
+          .insert(assessments)
+          .values({
+            tenantId,
+            branchId: member.branchId,
+            memberId: member.id,
+            trainerId: member.assignedTrainerId,
+            assessmentType: 'FITNESS_TEST',
+            version: nextVersion,
+            assessmentDate,
+            nextReassessmentDate,
+            status: 'Completed',
+            medicalClearanceStatus: 'Cleared',
+            flaggedForReview: false,
+            payloadJson: JSON.stringify(formData),
+            trainerSignature,
+            trainerSignedAt: assessmentDate,
+            trainerNotes,
+            submittedAt: new Date(),
+            reviewedBy: actor.email,
+            reviewedAt: new Date(),
+            createdByEmail: actor.email,
+            createdByRole: actor.role,
+          })
+          .returning();
+
+        const weightKg = numOrNull(formData.weightKg);
+        const bodyFatPct = numOrNull(formData.bodyFatPct);
+
+        await db.insert(fitnessTestSnapshots).values({
+          assessmentId: created.id,
+          tenantId,
+          branchId: member.branchId,
+          memberId: member.id,
+          assessmentDate,
+          weightKg,
+          heightCm: numOrNull(formData.heightCm),
+          bmi: numOrNull(formData.bmi),
+          bmrKcal: intOrNull(formData.bmrKcal),
+          bodyFatPct,
+          bodyFatMethod: String(formData.bodyFatMethod ?? 'Jackson-Pollock 3-Site'),
+          waistCm: numOrNull(formData.waistCm),
+          hipCm: numOrNull(formData.hipsCm),
+          waistHipRatio: numOrNull(formData.waistHipRatio),
+          restingHrBpm: intOrNull(formData.restingHrBpm),
+          exerciseHrBpm: intOrNull(formData.exerciseHrBpm),
+          systolicBp: intOrNull(formData.systolicBp),
+          diastolicBp: intOrNull(formData.diastolicBp),
+          balkeVo2Max: numOrNull(formData.balkeVo2Max),
+          rockportVo2Max: numOrNull(formData.rockportVo2Max),
+          mets: numOrNull(formData.mets),
+          flexorSec: intOrNull(formData.flexorSec),
+          extensorSec: intOrNull(formData.extensorSec),
+          sideBridgeRightSec: intOrNull(formData.sideBridgeRightSec),
+          sideBridgeLeftSec: intOrNull(formData.sideBridgeLeftSec),
+          plankSec: intOrNull(formData.plankSec),
+          squatReps: intOrNull(formData.squatReps),
+          storkStandSec: intOrNull(formData.storkStandSec),
+          rombergSec: intOrNull(formData.rombergSec),
+        });
+
+        if (weightKg || bodyFatPct) {
+          await db
+            .update(members)
+            .set({
+              ...(weightKg ? { weightKg: Math.round(weightKg) } : {}),
+              ...(bodyFatPct ? { bodyFatPct: Math.round(bodyFatPct) } : {}),
+            })
+            .where(and(eq(members.id, member.id), eq(members.tenantId, tenantId)));
+        }
+
+        await db.insert(auditLogs).values({
+          tenantId,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'FITNESS_ASSESSMENT_RECORDED',
+          entityType: 'Assessment',
+          entityId: `${member.memberCode}:FITNESS_TEST:v${nextVersion}`,
+          details: `Physical fitness assessment v${nextVersion} saved for ${member.fullName} (Weight: ${weightKg ?? '-'} kg, BMI: ${numOrNull(formData.bmi) ?? '-'}).`,
+        });
+
+        return { ok: true, assessment: created };
+      }
+
+      default:
+        return { ok: false, error: `Unknown workspace action: ${action}` };
+    }
+  } catch (error) {
+    wrapDbError(`executeWorkspaceMutation:${action}`, error);
+  }
+}

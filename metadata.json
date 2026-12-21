@@ -1,0 +1,6 @@
+{
+  "name": "indusfitclub — Multi-Branch Gym Management & Member Portal",
+  "description": "Multi-tenant gym management software and public website for indusfitclub (indusfitclub.com) with QR member check-ins, GST billing automation, PT & consultation portals, and mobile liquid-glass navigation.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

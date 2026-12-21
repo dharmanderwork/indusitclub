@@ -1,0 +1,602 @@
+'use client';
+
+import { useMemo, useState } from 'react';
+import { Calendar, CheckCircle2, Clock, MapPin, Plus, XCircle } from 'lucide-react';
+import type {
+  BranchRecord,
+  MemberRecord,
+  PtPackageRecord,
+  PtPurchaseRecord,
+  PtSessionRecord,
+  TrainerRecord,
+} from '@/lib/types';
+import { formatInr, hasBookingConflict, toIstDateKey } from '@/lib/gym-rules';
+
+interface PtConsultProps {
+  modeView: 'pt' | 'consultations';
+  branches: BranchRecord[];
+  members: MemberRecord[];
+  trainers: TrainerRecord[];
+  ptPackages: PtPackageRecord[];
+  ptPurchases: PtPurchaseRecord[];
+  ptSessions: PtSessionRecord[];
+  isMemberView?: boolean;
+  currentMember?: MemberRecord;
+  todayVisitingBranchId?: number | null;
+  onScheduleSession: (payload: {
+    memberId: number;
+    trainerId: number;
+    branchId: number;
+    purchaseId: number | null;
+    sessionType: 'PT' | 'Consultation';
+    mode: string;
+    scheduledDate: string;
+    startTime: string;
+    endTime: string;
+    notes: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  onUpdateSessionStatus: (payload: {
+    sessionId: number;
+    status: 'Scheduled' | 'Completed' | 'Missed' | 'Cancelled';
+    notes?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+}
+
+export function PortalPtAndConsultationsView({
+  modeView,
+  branches,
+  members,
+  trainers,
+  ptPackages,
+  ptPurchases,
+  ptSessions,
+  isMemberView = false,
+  currentMember,
+  todayVisitingBranchId = null,
+  onScheduleSession,
+  onUpdateSessionStatus,
+}: PtConsultProps) {
+  const isConsult = modeView === 'consultations';
+  const branchNameById = useMemo(
+    () => new Map(branches.map((b) => [b.id, b.name])),
+    [branches],
+  );
+
+  const homeBranch = useMemo(
+    () =>
+      currentMember
+        ? branches.find((b) => b.id === currentMember.branchId) ?? branches[0]
+        : branches[0],
+    [branches, currentMember],
+  );
+  const visitingBranch = useMemo(
+    () =>
+      todayVisitingBranchId
+        ? branches.find((b) => b.id === todayVisitingBranchId) ?? null
+        : null,
+    [branches, todayVisitingBranchId],
+  );
+
+  // Members see their Home Branch by default, plus today's visiting branch if checked in there today.
+  const bookingBranches = useMemo(() => {
+    if (!isMemberView || !homeBranch) return branches;
+    if (visitingBranch && visitingBranch.id !== homeBranch.id) {
+      return [homeBranch, visitingBranch];
+    }
+    return [homeBranch];
+  }, [branches, homeBranch, isMemberView, visitingBranch]);
+
+  const allowedBranchIds = useMemo(
+    () => new Set(bookingBranches.map((b) => b.id)),
+    [bookingBranches],
+  );
+
+  const relevantStaff = useMemo(() => {
+    const byRole = trainers.filter((t) =>
+      isConsult ? t.roleType === 'Consultant' : t.roleType === 'Trainer',
+    );
+    const pool = byRole.length > 0 ? byRole : trainers;
+    if (!isMemberView) return pool;
+    const branchScoped = pool.filter((t) => allowedBranchIds.has(t.branchId));
+    return branchScoped.length > 0 ? branchScoped : pool;
+  }, [trainers, isConsult, isMemberView, allowedBranchIds]);
+
+  const staffList = relevantStaff;
+
+  const filteredSessions = useMemo(
+    () =>
+      ptSessions.filter((s) =>
+        isConsult ? s.sessionType === 'Consultation' : s.sessionType === 'PT',
+      ),
+    [ptSessions, isConsult],
+  );
+
+  const defaultBranchId =
+    isMemberView && visitingBranch
+      ? visitingBranch.id
+      : homeBranch?.id ?? branches[0]?.id ?? 1;
+  const defaultMemberId = isMemberView && currentMember ? currentMember.id : members[0]?.id ?? 1;
+  const defaultTrainerId = staffList[0]?.id ?? trainers[0]?.id ?? 1;
+  const todayIst = toIstDateKey(new Date().toISOString()) || '2026-12-14';
+
+  const [pickedMemberId, setPickedMemberId] = useState<number | null>(null);
+  const [pickedTrainerId, setPickedTrainerId] = useState<number | null>(null);
+  const [pickedBranchId, setPickedBranchId] = useState<number | null>(null);
+  const [sessionMode, setSessionMode] = useState<string>(isConsult ? 'Video' : 'In-Person');
+  const [scheduledDate, setScheduledDate] = useState(todayIst);
+  const [startTime, setStartTime] = useState('10:00');
+  const [endTime, setEndTime] = useState('11:00');
+  const [notes, setNotes] = useState('');
+  const [bookingError, setBookingError] = useState('');
+  const [bookingSuccess, setBookingSuccess] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const effectiveMemberId =
+    isMemberView && currentMember
+      ? currentMember.id
+      : pickedMemberId && members.some((m) => m.id === pickedMemberId)
+        ? pickedMemberId
+        : defaultMemberId;
+  const effectiveBranchId =
+    pickedBranchId && bookingBranches.some((b) => b.id === pickedBranchId)
+      ? pickedBranchId
+      : defaultBranchId;
+  const effectiveTrainerId =
+    pickedTrainerId && staffList.some((t) => t.id === pickedTrainerId)
+      ? pickedTrainerId
+      : defaultTrainerId;
+
+  const activePurchaseForMember = ptPurchases.find(
+    (p) => p.memberId === effectiveMemberId && p.remainingSessions > 0,
+  );
+
+  async function handleSchedule(e: React.FormEvent) {
+    e.preventDefault();
+    setBookingError('');
+    setBookingSuccess('');
+
+    if (
+      hasBookingConflict(ptSessions, {
+        trainerId: effectiveTrainerId,
+        scheduledDate,
+        startTime,
+        endTime,
+      })
+    ) {
+      setBookingError(
+        `Conflict detected: this ${isConsult ? 'consultant' : 'trainer'} already has an overlapping booking on ${scheduledDate} (${startTime}–${endTime}).`,
+      );
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await onScheduleSession({
+        memberId: effectiveMemberId,
+        trainerId: effectiveTrainerId,
+        branchId: effectiveBranchId,
+        purchaseId: !isConsult && activePurchaseForMember ? activePurchaseForMember.id : null,
+        sessionType: isConsult ? 'Consultation' : 'PT',
+        mode: sessionMode,
+        scheduledDate,
+        startTime,
+        endTime,
+        notes,
+      });
+      if (!res.ok) {
+        setBookingError(res.error ?? 'Could not schedule session.');
+      } else {
+        const bookedBranchName = branchNameById.get(effectiveBranchId) ?? 'your branch';
+        setBookingSuccess(
+          `${isConsult ? 'Consultation' : 'PT session'} confirmed at ${bookedBranchName} for ${scheduledDate} (${startTime}–${endTime}).`,
+        );
+        setNotes('');
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <p className="text-[12px] text-[#737373]">
+          {isMemberView && homeBranch
+            ? `Home branch: ${homeBranch.name}${visitingBranch ? ` · Visiting ${visitingBranch.name} today (same-day PT unlocked)` : ''}`
+            : isConsult
+              ? 'Diet, sports nutrition & physiotherapy appointments with conflict protection'
+              : 'Personal training packages, session credits & automated balance deduction'}
+        </p>
+        <h1 className="font-display text-[24px] sm:text-[28px] font-semibold tracking-[-0.025em] text-black">
+          {isConsult ? 'Consultations & wellness care' : 'Personal training portal'}
+        </h1>
+      </div>
+
+      {/* Same-day Visiting Branch PT Unlock Notice */}
+      {isMemberView && visitingBranch && homeBranch && (
+        <div
+          role="status"
+          className="flex items-start gap-2.5 rounded-[12px] border border-[#2667FF]/25 bg-[#2667FF]/[0.06] px-4 py-3 text-[13px] text-[#0550AE]"
+        >
+          <MapPin className="h-4 w-4 shrink-0 mt-0.5 text-[#2667FF]" />
+          <span>
+            You checked in at <strong className="font-semibold">{visitingBranch.name}</strong> today.
+            Same-day {isConsult ? 'consultation' : 'PT program'} access at{' '}
+            <strong className="font-semibold">{visitingBranch.name}</strong> is unlocked under your
+            membership while your primary profile remains on {homeBranch.name}.
+          </span>
+        </div>
+      )}
+
+      {/* Active PT Balances (PT view only) */}
+      {!isConsult && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {ptPurchases.map((pur) => (
+            <div key={pur.id} className="mainline-surface rounded-[16px] p-5">
+              <div className="flex items-center justify-between text-[12px] text-[#737373]">
+                <span>{pur.trainerName}</span>
+                <span className="tabular-nums">Valid till {pur.validUntil}</span>
+              </div>
+              <h2 className="font-display mt-1.5 text-[18px] font-semibold text-black">
+                {pur.memberName}
+              </h2>
+              <p className="text-[13px] text-[#24292F]">{pur.packageName}</p>
+              <div className="mt-4 flex items-baseline justify-between">
+                <span className="font-display text-[26px] font-semibold text-[#2667FF] tabular-nums">
+                  {pur.remainingSessions}
+                </span>
+                <span className="text-[12px] text-[#737373] tabular-nums">
+                  of {pur.totalSessions} sessions remaining
+                </span>
+              </div>
+              <div className="mt-2 h-1.5 w-full rounded-full bg-[#E5E5E5] overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-[#2667FF]"
+                  style={{
+                    width: `${Math.round(
+                      (pur.remainingSessions / Math.max(1, pur.totalSessions)) * 100,
+                    )}%`,
+                  }}
+                />
+              </div>
+            </div>
+          ))}
+
+          {ptPackages.slice(0, Math.max(1, 3 - ptPurchases.length)).map((pkg) => (
+            <div key={`pkg-${pkg.id}`} className="mainline-surface rounded-[16px] p-5 bg-[#FAFAFA]">
+              <p className="text-[12px] text-[#0550AE] font-medium">Available PT package</p>
+              <h2 className="font-display mt-1 text-[17px] font-semibold text-black">{pkg.name}</h2>
+              <p className="mt-1 text-[13px] text-[#737373] tabular-nums">
+                {pkg.sessionsCount} sessions · {pkg.validityDays} days · {pkg.trainerName}
+              </p>
+              <p className="font-display mt-4 text-[20px] font-semibold text-black tabular-nums">
+                {formatInr(pkg.priceInr)}{' '}
+                <span className="text-[12px] font-normal text-[#737373]">+ GST</span>
+              </p>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        {/* Schedule Form */}
+        <section className="lg:col-span-5 mainline-surface rounded-[16px] p-5 sm:p-6">
+          <h2 className="font-display text-[18px] font-semibold tracking-[-0.025em] text-black mb-1">
+            {isConsult ? 'Book consultation slot' : 'Schedule PT session'}
+          </h2>
+          <p className="text-[12px] text-[#737373] mb-4">
+            Overlap detection prevents double booking the same coach (SRS Rule 4).
+          </p>
+
+          <form onSubmit={handleSchedule} className="space-y-3.5">
+            {isMemberView && currentMember ? (
+              <div>
+                <p className="block text-[12px] font-medium text-[#24292F] mb-1">Member</p>
+                <div className="flex h-10 items-center justify-between rounded-[10px] border border-black/10 bg-[#FAFAFA] px-3 text-[13px] text-black">
+                  <span className="font-medium">{currentMember.fullName}</span>
+                  <span className="font-mono text-[11px] text-[#737373]">
+                    {currentMember.memberCode}
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <div>
+                <label htmlFor="pt-member" className="block text-[12px] font-medium text-[#24292F] mb-1">
+                  Member
+                </label>
+                <select
+                  id="pt-member"
+                  value={String(effectiveMemberId)}
+                  onChange={(e) => setPickedMemberId(Number(e.target.value))}
+                  className="w-full h-10 rounded-[10px] border border-black/15 bg-white px-3 text-[13px]"
+                >
+                  {members.map((m) => (
+                    <option key={m.id} value={String(m.id)}>
+                      {m.fullName} ({m.memberCode})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="pt-trainer" className="block text-[12px] font-medium text-[#24292F] mb-1">
+                  {isConsult ? 'Consultant' : 'Trainer'}
+                </label>
+                <select
+                  id="pt-trainer"
+                  value={String(effectiveTrainerId)}
+                  onChange={(e) => setPickedTrainerId(Number(e.target.value))}
+                  className="w-full h-10 rounded-[10px] border border-black/15 bg-white px-3 text-[13px]"
+                >
+                  {staffList.map((t) => (
+                    <option key={t.id} value={String(t.id)}>
+                      {t.fullName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="pt-branch" className="block text-[12px] font-medium text-[#24292F] mb-1">
+                  {isConsult ? 'Mode' : 'Studio branch'}
+                </label>
+                {isConsult ? (
+                  <select
+                    id="pt-branch"
+                    value={sessionMode}
+                    onChange={(e) => setSessionMode(e.target.value)}
+                    className="w-full h-10 rounded-[10px] border border-black/15 bg-white px-3 text-[13px]"
+                  >
+                    <option value="In-Person">In-Person</option>
+                    <option value="Video">Video Link</option>
+                    <option value="Phone">Phone</option>
+                  </select>
+                ) : (
+                  <select
+                    id="pt-branch"
+                    value={String(effectiveBranchId)}
+                    onChange={(e) => setPickedBranchId(Number(e.target.value))}
+                    className="w-full h-10 rounded-[10px] border border-black/15 bg-white px-3 text-[13px]"
+                  >
+                    {bookingBranches.map((b) => (
+                      <option key={b.id} value={String(b.id)}>
+                        {b.name}
+                        {isMemberView && visitingBranch && b.id === visitingBranch.id
+                          ? ' (Visiting today)'
+                          : isMemberView && homeBranch && b.id === homeBranch.id
+                            ? ' (Home branch)'
+                            : ''}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label htmlFor="pt-date" className="block text-[12px] font-medium text-[#24292F] mb-1">
+                  Date
+                </label>
+                <input
+                  id="pt-date"
+                  type="date"
+                  value={scheduledDate}
+                  onChange={(e) => setScheduledDate(e.target.value)}
+                  className="w-full h-10 rounded-[10px] border border-black/15 px-2.5 text-[13px] tabular-nums"
+                />
+              </div>
+              <div>
+                <label htmlFor="pt-start" className="block text-[12px] font-medium text-[#24292F] mb-1">
+                  Start
+                </label>
+                <input
+                  id="pt-start"
+                  type="time"
+                  value={startTime}
+                  onChange={(e) => setStartTime(e.target.value)}
+                  className="w-full h-10 rounded-[10px] border border-black/15 px-2.5 text-[13px] tabular-nums"
+                />
+              </div>
+              <div>
+                <label htmlFor="pt-end" className="block text-[12px] font-medium text-[#24292F] mb-1">
+                  End
+                </label>
+                <input
+                  id="pt-end"
+                  type="time"
+                  value={endTime}
+                  onChange={(e) => setEndTime(e.target.value)}
+                  className="w-full h-10 rounded-[10px] border border-black/15 px-2.5 text-[13px] tabular-nums"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="pt-notes" className="block text-[12px] font-medium text-[#24292F] mb-1">
+                {isConsult ? 'Clinical notes & recommendations' : 'Workout plan & session focus'}
+              </label>
+              <textarea
+                id="pt-notes"
+                rows={2}
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder={
+                  isConsult
+                    ? 'Macro goals, recovery protocol, follow-up instructions...'
+                    : 'Squat progression, mobility warm-up, target RPE...'
+                }
+                className="w-full rounded-[10px] border border-black/15 px-3 py-2 text-[13px]"
+              />
+            </div>
+
+            {bookingError && (
+              <p role="alert" className="rounded-[10px] bg-red-50 px-3 py-2 text-[12px] font-medium text-[#DC2626]">
+                {bookingError}
+              </p>
+            )}
+            {bookingSuccess && (
+              <p role="status" className="rounded-[10px] bg-emerald-50 px-3 py-2 text-[12px] font-medium text-[#16A34A]">
+                {bookingSuccess}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="mainline-btn-primary inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-[12px] text-[14px] font-medium"
+            >
+              <Plus className="h-4 w-4" />
+              {submitting
+                ? 'Checking slot...'
+                : isConsult
+                  ? 'Confirm consultation'
+                  : 'Confirm PT session'}
+            </button>
+          </form>
+        </section>
+
+        {/* Scheduled & Completed Sessions */}
+        <section className="lg:col-span-7 mainline-surface rounded-[16px] p-5 sm:p-6">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="font-display text-[18px] font-semibold tracking-[-0.025em] text-black">
+              {isConsult ? 'Consultation calendar' : 'Session calendar & delivery'}
+            </h2>
+            <span className="text-[12px] text-[#737373] tabular-nums">
+              {filteredSessions.length} sessions
+            </span>
+          </div>
+
+          {filteredSessions.length === 0 ? (
+            <p className="text-[13px] text-[#737373] py-6">
+              No sessions scheduled yet. Use the booking form to create the first slot.
+            </p>
+          ) : (
+            <div className="divide-y divide-black/[0.06]">
+              {filteredSessions.map((session) => (
+                <div key={session.id} className="py-4 space-y-2.5">
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                    <div>
+                      <p className="text-[14px] font-semibold text-black">
+                        {session.memberName}{' '}
+                        <span className="font-normal text-[#737373]">with</span>{' '}
+                        {session.trainerName}
+                      </p>
+                      <p className="mt-0.5 flex flex-wrap items-center gap-2 text-[12px] text-[#24292F] tabular-nums">
+                        <span className="inline-flex items-center gap-1">
+                          <Calendar className="h-3.5 w-3.5 text-[#737373]" />
+                          {session.scheduledDate}
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="h-3.5 w-3.5 text-[#737373]" />
+                          {session.startTime}–{session.endTime}
+                        </span>
+                        <span>· {branchNameById.get(session.branchId) ?? 'Studio'}</span>
+                        <span>· {session.mode}</span>
+                      </p>
+                    </div>
+                    <span
+                      className={`text-[12px] font-semibold whitespace-nowrap ${
+                        session.status === 'Completed'
+                          ? 'text-[#16A34A]'
+                          : session.status === 'Scheduled'
+                            ? 'text-[#2667FF]'
+                            : session.status === 'Missed'
+                              ? 'text-[#D97706]'
+                              : 'text-[#737373]'
+                      }`}
+                    >
+                      {session.status}
+                    </span>
+                  </div>
+
+                  {session.notes && (
+                    <p className="text-[13px] text-[#262626] bg-[#FAFAFA] rounded-[10px] px-3 py-2 border border-black/[0.05]">
+                      {session.notes}
+                    </p>
+                  )}
+
+                  {session.status === 'Scheduled' && !isMemberView && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onUpdateSessionStatus({ sessionId: session.id, status: 'Completed' })
+                        }
+                        className="mainline-btn-primary inline-flex h-8 items-center gap-1 rounded-[8px] px-3 text-[12px] font-medium"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Mark completed
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onUpdateSessionStatus({ sessionId: session.id, status: 'Missed' })
+                        }
+                        className="mainline-btn-outline inline-flex h-8 items-center gap-1 rounded-[8px] px-3 text-[12px] font-medium"
+                      >
+                        No-show (deduct)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onUpdateSessionStatus({ sessionId: session.id, status: 'Cancelled' })
+                        }
+                        className="mainline-btn-outline inline-flex h-8 items-center gap-1 rounded-[8px] px-3 text-[12px] font-medium text-[#737373]"
+                      >
+                        <XCircle className="h-3.5 w-3.5" />
+                        Cancel
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Staff Roster Performance */}
+      <section className="mainline-surface rounded-[16px] p-5 sm:p-6">
+        <h2 className="font-display text-[18px] font-semibold tracking-[-0.025em] text-black mb-3">
+          {isMemberView
+            ? isConsult
+              ? 'Available wellness consultants'
+              : 'Available coaches at your studio'
+            : isConsult
+              ? 'Consultants & fees'
+              : 'Trainer workload, retention & commission'}
+        </h2>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 tabular-nums">
+          {staffList.map((t) => (
+            <div key={t.id} className="rounded-[12px] border border-black/[0.08] p-4">
+              <p className="text-[14px] font-semibold text-black">{t.fullName}</p>
+              <p className="text-[12px] text-[#737373]">
+                {t.speciality} · {branchNameById.get(t.branchId) ?? 'Studio'}
+              </p>
+              <p className="mt-2 text-[12px] text-[#24292F]">{t.availability}</p>
+              <div className="mt-3 flex items-center justify-between text-[12px] border-t border-black/[0.06] pt-2.5">
+                {isMemberView ? (
+                  <span className="text-[#737373]">{t.sessionsDelivered} sessions coached</span>
+                ) : (
+                  <span className="text-[#737373]">
+                    {t.assignedMembersCount} clients · {t.sessionsDelivered} delivered
+                  </span>
+                )}
+                <span className="font-semibold text-[#0550AE]">
+                  {isConsult
+                    ? formatInr(t.consultationFeeInr)
+                    : isMemberView
+                      ? 'Included in PT'
+                      : `${t.commissionPct}% comm.`}
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}
+

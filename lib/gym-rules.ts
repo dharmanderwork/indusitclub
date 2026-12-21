@@ -1,0 +1,568 @@
+import type { PortalSection, UserRole } from './types';
+
+export interface GstCalculationInput {
+  subtotalInr: number;
+  discountInr?: number;
+  gstRate?: number;
+}
+
+export interface GstCalculationResult {
+  taxableInr: number;
+  cgstInr: number;
+  sgstInr: number;
+  gstAmountInr: number;
+  totalInr: number;
+}
+
+export function formatInr(amount: number): string {
+  const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
+  const isNeg = safe < 0;
+  const formatted = Math.abs(safe).toLocaleString('en-IN');
+  return `${isNeg ? '-' : ''}₹${formatted}`;
+}
+
+export function calculateGstInvoice(input: GstCalculationInput): GstCalculationResult {
+  const subtotal = Math.max(0, Math.round(input.subtotalInr));
+  const discount = Math.min(subtotal, Math.max(0, Math.round(input.discountInr ?? 0)));
+  const gstRate = Math.max(0, input.gstRate ?? 18);
+  const taxableInr = subtotal - discount;
+  const gstAmountInr = Math.round((taxableInr * gstRate) / 100);
+  const cgstInr = Math.floor(gstAmountInr / 2);
+  const sgstInr = gstAmountInr - cgstInr;
+  const totalInr = taxableInr + gstAmountInr;
+  return { taxableInr, cgstInr, sgstInr, gstAmountInr, totalInr };
+}
+
+export function formatInvoiceNumber(prefix: string, sequence: number): string {
+  const cleanPrefix = prefix.trim().replace(/\/+$/, '');
+  const seq = Math.max(1, Math.floor(sequence));
+  return `${cleanPrefix}/${String(seq).padStart(4, '0')}`;
+}
+
+export function calculateMembershipEndDate(
+  startDateIso: string,
+  durationDays: number,
+  frozenDays = 0,
+): string {
+  const base = new Date(`${startDateIso}T00:00:00Z`);
+  if (Number.isNaN(base.getTime())) {
+    throw new Error('Invalid start date');
+  }
+  const totalDays = Math.max(1, Math.floor(durationDays)) + Math.max(0, Math.floor(frozenDays));
+  base.setUTCDate(base.getUTCDate() + totalDays);
+  return base.toISOString().slice(0, 10);
+}
+
+export interface CheckInEligibilityResult {
+  allowed: boolean;
+  requiresOverride: boolean;
+  warning: string;
+  reason?: string;
+}
+
+export function evaluateCheckInEligibility(params: {
+  memberStatus: string;
+  balanceDueInr: number;
+  overrideReason?: string;
+  canOverride?: boolean;
+}): CheckInEligibilityResult {
+  const status = params.memberStatus;
+  const hasDues = params.balanceDueInr > 0;
+
+  if (status === 'Expired' || status === 'Frozen' || status === 'Suspended' || status === 'Closed') {
+    const trimmedReason = (params.overrideReason ?? '').trim();
+    if (params.canOverride && trimmedReason.length >= 4) {
+      return {
+        allowed: true,
+        requiresOverride: true,
+        warning: `Override approved (${status}): ${trimmedReason}`,
+      };
+    }
+    return {
+      allowed: false,
+      requiresOverride: true,
+      warning: '',
+      reason: `Check-in blocked: membership is ${status}. Staff override with a valid reason is required.`,
+    };
+  }
+
+  return {
+    allowed: true,
+    requiresOverride: false,
+    warning: hasDues ? `Balance due: ${formatInr(params.balanceDueInr)}` : '',
+  };
+}
+
+export interface LedgerUpdateResult {
+  ok: boolean;
+  paidInr: number;
+  balanceDueInr: number;
+  status: 'Paid' | 'Partial' | 'Unpaid' | 'Refunded';
+  requiresAdminApproval: boolean;
+  error?: string;
+}
+
+export function applyPaymentOrRefund(params: {
+  totalInr: number;
+  currentPaidInr: number;
+  amountInr: number;
+  type: 'Payment' | 'Refund' | 'Waiver';
+  refundApprovalLimitInr?: number;
+  isAdmin?: boolean;
+}): LedgerUpdateResult {
+  const amount = Math.round(params.amountInr);
+  const limit = params.refundApprovalLimitInr ?? 2000;
+
+  if (amount <= 0) {
+    return {
+      ok: false,
+      paidInr: params.currentPaidInr,
+      balanceDueInr: Math.max(0, params.totalInr - params.currentPaidInr),
+      status: params.currentPaidInr >= params.totalInr ? 'Paid' : params.currentPaidInr > 0 ? 'Partial' : 'Unpaid',
+      requiresAdminApproval: false,
+      error: 'Amount must be greater than zero.',
+    };
+  }
+
+  if (params.type === 'Refund' || params.type === 'Waiver') {
+    if (amount > limit && !params.isAdmin) {
+      return {
+        ok: false,
+        paidInr: params.currentPaidInr,
+        balanceDueInr: Math.max(0, params.totalInr - params.currentPaidInr),
+        status: params.currentPaidInr >= params.totalInr ? 'Paid' : 'Partial',
+        requiresAdminApproval: true,
+        error: `${params.type}s above ${formatInr(limit)} require Gym Owner or Admin approval.`,
+      };
+    }
+    if (params.type === 'Refund') {
+      const nextPaid = Math.max(0, params.currentPaidInr - amount);
+      const nextDue = Math.max(0, params.totalInr - nextPaid);
+      return {
+        ok: true,
+        paidInr: nextPaid,
+        balanceDueInr: nextDue,
+        status: nextPaid === 0 ? 'Refunded' : 'Partial',
+        requiresAdminApproval: amount > limit,
+      };
+    }
+    // Waiver reduces balance due by crediting paid amount
+    const nextPaid = Math.min(params.totalInr, params.currentPaidInr + amount);
+    const nextDue = Math.max(0, params.totalInr - nextPaid);
+    return {
+      ok: true,
+      paidInr: nextPaid,
+      balanceDueInr: nextDue,
+      status: nextDue === 0 ? 'Paid' : 'Partial',
+      requiresAdminApproval: amount > limit,
+    };
+  }
+
+  const nextPaid = Math.min(params.totalInr, params.currentPaidInr + amount);
+  const nextDue = Math.max(0, params.totalInr - nextPaid);
+  return {
+    ok: true,
+    paidInr: nextPaid,
+    balanceDueInr: nextDue,
+    status: nextDue === 0 ? 'Paid' : 'Partial',
+    requiresAdminApproval: false,
+  };
+}
+
+export interface TimeSlot {
+  trainerId: number;
+  scheduledDate: string;
+  startTime: string;
+  endTime: string;
+  status?: string;
+}
+
+function parseMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map((v) => Number.parseInt(v, 10));
+  if (Number.isNaN(h) || Number.isNaN(m)) return -1;
+  return h * 60 + m;
+}
+
+export function hasBookingConflict(existing: TimeSlot[], candidate: TimeSlot): boolean {
+  const candStart = parseMinutes(candidate.startTime);
+  const candEnd = parseMinutes(candidate.endTime);
+  if (candStart < 0 || candEnd <= candStart) return true;
+
+  return existing.some((slot) => {
+    if (slot.status === 'Cancelled') return false;
+    if (slot.trainerId !== candidate.trainerId) return false;
+    if (slot.scheduledDate !== candidate.scheduledDate) return false;
+    const slotStart = parseMinutes(slot.startTime);
+    const slotEnd = parseMinutes(slot.endTime);
+    return candStart < slotEnd && candEnd > slotStart;
+  });
+}
+
+export function deductPtSession(
+  remainingSessions: number,
+  previousStatus: string,
+  nextStatus: 'Scheduled' | 'Completed' | 'Missed' | 'Cancelled',
+): number {
+  const wasDeducted = previousStatus === 'Completed' || previousStatus === 'Missed';
+  const shouldDeduct = nextStatus === 'Completed' || nextStatus === 'Missed';
+  if (!wasDeducted && shouldDeduct) {
+    return Math.max(0, remainingSessions - 1);
+  }
+  if (wasDeducted && !shouldDeduct) {
+    return remainingSessions + 1;
+  }
+  return remainingSessions;
+}
+
+export function canCancelWithNotice(
+  scheduledDate: string,
+  startTime: string,
+  nowIso: string,
+  minNoticeHours = 12,
+): boolean {
+  const sessionMs = Date.parse(`${scheduledDate}T${startTime}:00+05:30`);
+  const nowMs = Date.parse(nowIso);
+  if (Number.isNaN(sessionMs) || Number.isNaN(nowMs)) return false;
+  return sessionMs - nowMs >= minNoticeHours * 60 * 60 * 1000;
+}
+
+export function scopeRecordsByTenantAndBranch<
+  T extends { tenantId: number; branchId?: number | null },
+>(records: T[], tenantId: number, branchId: number | 'all' = 'all'): T[] {
+  return records.filter((item) => {
+    if (item.tenantId !== tenantId) return false;
+    if (branchId !== 'all' && item.branchId !== undefined && item.branchId !== null) {
+      return item.branchId === branchId;
+    }
+    return true;
+  });
+}
+
+export const ROLE_META: Record<
+  UserRole,
+  {
+    label: string;
+    shortLabel: string;
+    allowedSections: PortalSection[];
+    mobilePrimaryTabs: PortalSection[];
+    canOverrideCheckIn: boolean;
+    canApproveHighRefund: boolean;
+    canAccessSensitiveAssessments: boolean;
+    canReviewParq: boolean;
+    canEditFitnessTests: boolean;
+    canManageBilling: boolean;
+    canManageBranchesCms: boolean;
+    canViewReports: boolean;
+    canManageTenants: boolean;
+    isBranchLocked: boolean;
+  }
+> = {
+  super_admin: {
+    label: 'Super Admin',
+    shortLabel: 'Super Admin',
+    allowedSections: [
+      'overview',
+      'tenants',
+      'checkin',
+      'members',
+      'assessments',
+      'billing',
+      'pt',
+      'consultations',
+      'branches',
+      'reports',
+    ],
+    mobilePrimaryTabs: ['overview', 'tenants', 'checkin', 'assessments'],
+    canOverrideCheckIn: true,
+    canApproveHighRefund: true,
+    canAccessSensitiveAssessments: true,
+    canReviewParq: true,
+    canEditFitnessTests: true,
+    canManageBilling: true,
+    canManageBranchesCms: true,
+    canViewReports: true,
+    canManageTenants: true,
+    isBranchLocked: false,
+  },
+  gym_owner: {
+    label: 'Gym Owner / Admin',
+    shortLabel: 'Admin',
+    allowedSections: [
+      'overview',
+      'checkin',
+      'members',
+      'assessments',
+      'billing',
+      'pt',
+      'consultations',
+      'branches',
+      'reports',
+    ],
+    mobilePrimaryTabs: ['overview', 'checkin', 'members', 'assessments'],
+    canOverrideCheckIn: true,
+    canApproveHighRefund: true,
+    canAccessSensitiveAssessments: true,
+    canReviewParq: true,
+    canEditFitnessTests: true,
+    canManageBilling: true,
+    canManageBranchesCms: true,
+    canViewReports: true,
+    canManageTenants: false,
+    isBranchLocked: false,
+  },
+  branch_manager: {
+    label: 'Branch Manager',
+    shortLabel: 'Manager',
+    allowedSections: [
+      'overview',
+      'checkin',
+      'members',
+      'assessments',
+      'billing',
+      'pt',
+      'consultations',
+      'reports',
+    ],
+    mobilePrimaryTabs: ['overview', 'checkin', 'members', 'assessments'],
+    canOverrideCheckIn: true,
+    canApproveHighRefund: false,
+    canAccessSensitiveAssessments: true,
+    canReviewParq: true,
+    canEditFitnessTests: true,
+    canManageBilling: true,
+    canManageBranchesCms: false,
+    canViewReports: true,
+    canManageTenants: false,
+    isBranchLocked: true,
+  },
+  front_desk: {
+    label: 'Front Desk',
+    shortLabel: 'Front Desk',
+    allowedSections: ['overview', 'checkin', 'members', 'billing', 'pt', 'consultations'],
+    mobilePrimaryTabs: ['overview', 'checkin', 'members', 'billing'],
+    canOverrideCheckIn: true,
+    canApproveHighRefund: false,
+    canAccessSensitiveAssessments: false,
+    canReviewParq: false,
+    canEditFitnessTests: false,
+    canManageBilling: true,
+    canManageBranchesCms: false,
+    canViewReports: false,
+    canManageTenants: false,
+    isBranchLocked: true,
+  },
+  trainer: {
+    label: 'Trainer',
+    shortLabel: 'Trainer',
+    allowedSections: ['overview', 'checkin', 'members', 'assessments', 'pt'],
+    mobilePrimaryTabs: ['overview', 'checkin', 'assessments', 'pt'],
+    canOverrideCheckIn: false,
+    canApproveHighRefund: false,
+    canAccessSensitiveAssessments: true,
+    canReviewParq: true,
+    canEditFitnessTests: true,
+    canManageBilling: false,
+    canManageBranchesCms: false,
+    canViewReports: false,
+    canManageTenants: false,
+    isBranchLocked: true,
+  },
+  consultant: {
+    label: 'Consultant',
+    shortLabel: 'Consultant',
+    allowedSections: ['overview', 'checkin', 'members', 'assessments', 'consultations'],
+    mobilePrimaryTabs: ['overview', 'checkin', 'assessments', 'consultations'],
+    canOverrideCheckIn: false,
+    canApproveHighRefund: false,
+    canAccessSensitiveAssessments: true,
+    canReviewParq: true,
+    canEditFitnessTests: false,
+    canManageBilling: false,
+    canManageBranchesCms: false,
+    canViewReports: false,
+    canManageTenants: false,
+    isBranchLocked: true,
+  },
+  member: {
+    label: 'Member / Trainee',
+    shortLabel: 'Member',
+    allowedSections: ['member_home', 'assessments', 'pt', 'consultations', 'billing'],
+    mobilePrimaryTabs: ['member_home', 'assessments', 'pt', 'billing'],
+    canOverrideCheckIn: false,
+    canApproveHighRefund: false,
+    canAccessSensitiveAssessments: true,
+    canReviewParq: false,
+    canEditFitnessTests: false,
+    canManageBilling: false,
+    canManageBranchesCms: false,
+    canViewReports: false,
+    canManageTenants: false,
+    isBranchLocked: true,
+  },
+};
+
+export function isSectionAllowedForRole(role: UserRole, section: PortalSection): boolean {
+  return ROLE_META[role].allowedSections.includes(section);
+}
+
+const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
+  super_admin: new Set([
+    'register_member',
+    'freeze_or_renew_member',
+    'check_in',
+    'check_out',
+    'record_payment',
+    'schedule_pt_session',
+    'update_pt_status',
+    'create_branch',
+    'update_website_cms',
+    'create_tenant',
+    'toggle_tenant_status',
+    'save_assessment_draft',
+    'submit_assessment',
+    'review_parq_assessment',
+    'save_trainer_observation',
+    'save_fitness_assessment',
+  ]),
+  gym_owner: new Set([
+    'register_member',
+    'freeze_or_renew_member',
+    'check_in',
+    'check_out',
+    'record_payment',
+    'schedule_pt_session',
+    'update_pt_status',
+    'create_branch',
+    'update_website_cms',
+    'save_assessment_draft',
+    'submit_assessment',
+    'review_parq_assessment',
+    'save_trainer_observation',
+    'save_fitness_assessment',
+  ]),
+  branch_manager: new Set([
+    'register_member',
+    'freeze_or_renew_member',
+    'check_in',
+    'check_out',
+    'record_payment',
+    'schedule_pt_session',
+    'update_pt_status',
+    'save_assessment_draft',
+    'submit_assessment',
+    'review_parq_assessment',
+    'save_trainer_observation',
+    'save_fitness_assessment',
+  ]),
+  front_desk: new Set([
+    'register_member',
+    'freeze_or_renew_member',
+    'check_in',
+    'check_out',
+    'record_payment',
+    'schedule_pt_session',
+    'update_pt_status',
+  ]),
+  trainer: new Set([
+    'check_in',
+    'check_out',
+    'schedule_pt_session',
+    'update_pt_status',
+    'save_assessment_draft',
+    'submit_assessment',
+    'review_parq_assessment',
+    'save_trainer_observation',
+    'save_fitness_assessment',
+  ]),
+  consultant: new Set([
+    'check_in',
+    'check_out',
+    'schedule_pt_session',
+    'update_pt_status',
+    'save_assessment_draft',
+    'submit_assessment',
+    'review_parq_assessment',
+    'save_trainer_observation',
+  ]),
+  member: new Set([
+    'schedule_pt_session',
+    'save_assessment_draft',
+    'submit_assessment',
+  ]),
+};
+
+export function canPerformAction(role: UserRole, action: string): boolean {
+  return ROLE_ACTION_ALLOWLIST[role]?.has(action) ?? false;
+}
+
+export function toIstDateKey(isoTimestamp: string): string {
+  const ms = Date.parse(isoTimestamp);
+  if (Number.isNaN(ms)) return '';
+  // Asia/Kolkata is fixed UTC+05:30 (no DST)
+  const istMs = ms + 330 * 60 * 1000;
+  return new Date(istMs).toISOString().slice(0, 10);
+}
+
+export function resolveMemberByQrOrQuery<
+  T extends { qrToken: string; memberCode: string },
+>(members: T[], rawScan: string): T | null {
+  const cleaned = rawScan.trim().toLowerCase();
+  if (!cleaned) return null;
+
+  const exactQr = members.find((m) => m.qrToken.trim().toLowerCase() === cleaned);
+  if (exactQr) return exactQr;
+
+  const exactCode = members.find((m) => m.memberCode.trim().toLowerCase() === cleaned);
+  if (exactCode) return exactCode;
+
+  return null;
+}
+
+export interface CrossBranchCheckInInfo {
+  isVisitingBranch: boolean;
+  unlocksSameDayPt: boolean;
+  visitingNotice: string;
+  branchLabel: string;
+}
+
+export function evaluateCrossBranchCheckIn(params: {
+  memberHomeBranchId: number;
+  memberHomeBranchName: string;
+  checkInBranchId: number;
+  checkInBranchName: string;
+}): CrossBranchCheckInInfo {
+  const isVisitingBranch = params.checkInBranchId !== params.memberHomeBranchId;
+  if (isVisitingBranch) {
+    return {
+      isVisitingBranch: true,
+      unlocksSameDayPt: true,
+      visitingNotice: `Visiting ${params.checkInBranchName} (Home: ${params.memberHomeBranchName}) · Same-day PT program access active`,
+      branchLabel: `${params.checkInBranchName} (Visiting · Home: ${params.memberHomeBranchName})`,
+    };
+  }
+  return {
+    isVisitingBranch: false,
+    unlocksSameDayPt: false,
+    visitingNotice: '',
+    branchLabel: `${params.checkInBranchName} (Home branch)`,
+  };
+}
+
+export function getSameDayVisitingBranchId(
+  attendance: Array<{ memberId: number; branchId: number; checkInAt: string }>,
+  memberId: number,
+  homeBranchId: number,
+  todayIstDateKey: string,
+): number | null {
+  if (!todayIstDateKey) return null;
+  const todaysVisits = attendance
+    .filter(
+      (rec) =>
+        rec.memberId === memberId &&
+        rec.branchId !== homeBranchId &&
+        toIstDateKey(rec.checkInAt) === todayIstDateKey,
+    )
+    .sort((a, b) => Date.parse(b.checkInAt) - Date.parse(a.checkInAt));
+  return todaysVisits[0]?.branchId ?? null;
+}
+
