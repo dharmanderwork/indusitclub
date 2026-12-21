@@ -1,0 +1,278 @@
+Skip to content
+
+Default View Changed
+
+Logs now open in Runtime Logs.
+Switch back to Request Logs
+Filters
+
+Combobox Menu
+
+​
+Info
+
+0
+​
+Warning
+
+0
+​
+Error
+
+26
+​
+Fatal
+
+0
+
+Logs
+
+
+Search logs...
+Time
+Source
+Message
+Dec 22 02:34:04.55
+/
+Database error (getPublicSiteData): Error: Failed query: select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2 params: indusfitclub,1     at p.queryWithCache (.next/server/chunks/185.js:29:920)     at async (.next/server/chunks/185.js:28:3256)     at async p (.next/server/chunks/687.js:1:1947)     at async q (.next/server/chunks/687.js:1:2217)     at async Module.t (.next/server/app/page.js:1:1279) {   query: 'select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2',   params: [Array],   [cause]: error: relation "tenants" does not exist       at async (.next/server/chunks/185.js:28:3466)       at async p.queryWithCache (.next/server/chunks/185.js:29:895)       at async (.next/server/chunks/185.js:28:3256)       at async p (.next/server/chunks/687.js:1:1947)       at async q (.next/server/chunks/687.js:1:2217)       at async Module.t (.next/server/app/page.js:1:1279) {     length: 107,     severity: 'ERROR',     code: '42P01',     detail: undefined,     hint: undefined,     position: '236',     internalPosition: undefined,     internalQuery: undefined,     where: undefined,     schema: undefined,     table: undefined,     column: undefined,     dataType: undefined,     constraint: undefined,     file: 'parse_relation.c',     line: '1498',     routine: 'parserOpenTable'   } }
+Dec 22 02:34:03.04
+/
+Database error (getPublicSiteData): Error: Failed query: select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2 params: indusfitclub,1     at p.queryWithCache (.next/server/chunks/185.js:29:920)     at async (.next/server/chunks/185.js:28:3256)     at async p (.next/server/chunks/687.js:1:1947)     at async q (.next/server/chunks/687.js:1:2217)     at async Module.t (.next/server/app/page.js:1:1279) {   query: 'select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2',   params: [Array],   [cause]: error: relation "tenants" does not exist       at async (.next/server/chunks/185.js:28:3466)       at async p.queryWithCache (.next/server/chunks/185.js:29:895)       at async (.next/server/chunks/185.js:28:3256)       at async p (.next/server/chunks/687.js:1:1947)       at async q (.next/server/chunks/687.js:1:2217)       at async Module.t (.next/server/app/page.js:1:1279) {     length: 107,     severity: 'ERROR',     code: '42P01',     detail: undefined,     hint: undefined,     position: '236',     internalPosition: undefined,     internalQuery: undefined,     where: undefined,     schema: undefined,     table: undefined,     column: undefined,     dataType: undefined,     constraint: undefined,     file: 'parse_relation.c',     line: '1498',     routine: 'parserOpenTable'   } }
+Dec 22 02:34:02.92
+/
+Error: Database request could not be completed. Please try again.     at o (.next/server/chunks/687.js:1:1666)     at q (.next/server/chunks/687.js:1:3157)     at async u (.next/server/app/page.js:1:2753) {   digest: '2946370543',   [cause]: Error: Failed query: select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2   params: indusfitclub,1       at p.queryWithCache (.next/server/chunks/185.js:29:920)       at async (.next/server/chunks/185.js:28:3256)       at async p (.next/server/chunks/687.js:1:1947)       at async q (.next/server/chunks/687.js:1:2217)       at async u (.next/server/app/page.js:1:2753) {     query: 'select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2',     params: [ 'indusfitclub', 1 ],     [cause]: error: relation "tenants" does not exist         at async (.next/server/chunks/185.js:28:3466)         at async p.queryWithCache (.next/server/chunks/185.js:29:895)         at async (.next/server/chunks/185.js:28:3256)         at async p (.next/server/chunks/687.js:1:1947)         at async q (.next/server/chunks/687.js:1:2217)         at async u (.next/server/app/page.js:1:2753) {       length: 107,       severity: 'ERROR',       code: '42P01',       detail: undefined,       hint: undefined,       position: '236',       internalPosition: undefined,       internalQuery: undefined,       where: undefined,       schema: undefined,       table: undefined,       column: undefined,       dataType: undefined,       constraint: undefined,       file: 'parse_relation.c',       line: '1498',       routine: 'parserOpenTable'     }   } }
+Dec 22 02:34:02.92
+/
+Database error (getPublicSiteData): Error: Failed query: select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2 params: indusfitclub,1     at p.queryWithCache (.next/server/chunks/185.js:29:920)     at async (.next/server/chunks/185.js:28:3256)     at async p (.next/server/chunks/687.js:1:1947)     at async q (.next/server/chunks/687.js:1:2217)     at async u (.next/server/app/page.js:1:2753) {   query: 'select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2',   params: [Array],   [cause]: error: relation "tenants" does not exist       at async (.next/server/chunks/185.js:28:3466)       at async p.queryWithCache (.next/server/chunks/185.js:29:895)       at async (.next/server/chunks/185.js:28:3256)       at async p (.next/server/chunks/687.js:1:1947)       at async q (.next/server/chunks/687.js:1:2217)       at async u (.next/server/app/page.js:1:2753) {     length: 107,     severity: 'ERROR',     code: '42P01',     detail: undefined,     hint: undefined,     position: '236',     internalPosition: undefined,     internalQuery: undefined,     where: undefined,     schema: undefined,     table: undefined,     column: undefined,     dataType: undefined,     constraint: undefined,     file: 'parse_relation.c',     line: '1498',     routine: 'parserOpenTable'   } }
+Dec 22 02:33:55.99
+/
+Database error (getPublicSiteData): Error: Failed query: select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2 params: indusfitclub,1     at p.queryWithCache (.next/server/chunks/185.js:29:920)     at async (.next/server/chunks/185.js:28:3256)     at async p (.next/server/chunks/687.js:1:1947)     at async q (.next/server/chunks/687.js:1:2217)     at async Module.t (.next/server/app/page.js:1:1279) {   query: 'select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2',   params: [Array],   [cause]: error: relation "tenants" does not exist       at async (.next/server/chunks/185.js:28:3466)       at async p.queryWithCache (.next/server/chunks/185.js:29:895)       at async (.next/server/chunks/185.js:28:3256)       at async p (.next/server/chunks/687.js:1:1947)       at async q (.next/server/chunks/687.js:1:2217)       at async Module.t (.next/server/app/page.js:1:1279) {     length: 107,     severity: 'ERROR',     code: '42P01',     detail: undefined,     hint: undefined,     position: '236',     internalPosition: undefined,     internalQuery: undefined,     where: undefined,     schema: undefined,     table: undefined,     column: undefined,     dataType: undefined,     constraint: undefined,     file: 'parse_relation.c',     line: '1498',     routine: 'parserOpenTable'   } }
+Dec 22 02:33:54.43
+/
+Error: Database request could not be completed. Please try again.     at o (.next/server/chunks/687.js:1:1666)     at q (.next/server/chunks/687.js:1:3157)     at async u (.next/server/app/page.js:1:2753) {   digest: '2946370543',   [cause]: Error: Failed query: select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2   params: indusfitclub,1       at p.queryWithCache (.next/server/chunks/185.js:29:920)       at async (.next/server/chunks/185.js:28:3256)       at async p (.next/server/chunks/687.js:1:1947)       at async q (.next/server/chunks/687.js:1:2217)       at async u (.next/server/app/page.js:1:2753) {     query: 'select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2',     params: [ 'indusfitclub', 1 ],     [cause]: error: relation "tenants" does not exist         at async (.next/server/chunks/185.js:28:3466)         at async p.queryWithCache (.next/server/chunks/185.js:29:895)         at async (.next/server/chunks/185.js:28:3256)         at async p (.next/server/chunks/687.js:1:1947)         at async q (.next/server/chunks/687.js:1:2217)         at async u (.next/server/app/page.js:1:2753) {       length: 107,       severity: 'ERROR',       code: '42P01',       detail: undefined,       hint: undefined,       position: '236',       internalPosition: undefined,       internalQuery: undefined,       where: undefined,       schema: undefined,       table: undefined,       column: undefined,       dataType: undefined,       constraint: undefined,       file: 'parse_relation.c',       line: '1498',       routine: 'parserOpenTable'     }   } }
+Dec 22 02:33:54.43
+/
+[Error: An error occurred in the Server Components render. The specific message is omitted in production builds to avoid leaking sensitive details. A digest property is included on this error instance which may provide additional details about the nature of the error.] {   digest: '4014846508' }
+Dec 22 02:33:54.42
+/
+Database error (getPublicSiteData): Error: Failed query: select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2 params: indusfitclub,1     at p.queryWithCache (.next/server/chunks/185.js:29:920)     at async (.next/server/chunks/185.js:28:3256)     at async p (.next/server/chunks/687.js:1:1947)     at async q (.next/server/chunks/687.js:1:2217)     at async u (.next/server/app/page.js:1:2753) {   query: 'select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2',   params: [Array],   [cause]: error: relation "tenants" does not exist       at async (.next/server/chunks/185.js:28:3466)       at async p.queryWithCache (.next/server/chunks/185.js:29:895)       at async (.next/server/chunks/185.js:28:3256)       at async p (.next/server/chunks/687.js:1:1947)       at async q (.next/server/chunks/687.js:1:2217)       at async u (.next/server/app/page.js:1:2753) {     length: 107,     severity: 'ERROR',     code: '42P01',     detail: undefined,     hint: undefined,     position: '236',     internalPosition: undefined,     internalQuery: undefined,     where: undefined,     schema: undefined,     table: undefined,     column: undefined,     dataType: undefined,     constraint: undefined,     file: 'parse_relation.c',     line: '1498',     routine: 'parserOpenTable'   } }
+Dec 22 02:33:54.42
+/
+Database error (getPublicSiteData): Error: Failed query: select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2 params: indusfitclub,1     at p.queryWithCache (.next/server/chunks/185.js:29:920)     at async (.next/server/chunks/185.js:28:3256)     at async p (.next/server/chunks/687.js:1:1947)     at async q (.next/server/chunks/687.js:1:2217)     at async Module.t (.next/server/app/page.js:1:1279) {   query: 'select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2',   params: [Array],   [cause]: error: relation "tenants" does not exist       at async (.next/server/chunks/185.js:28:3466)       at async p.queryWithCache (.next/server/chunks/185.js:29:895)       at async (.next/server/chunks/185.js:28:3256)       at async p (.next/server/chunks/687.js:1:1947)       at async q (.next/server/chunks/687.js:1:2217)       at async Module.t (.next/server/app/page.js:1:1279) {     length: 107,     severity: 'ERROR',     code: '42P01',     detail: undefined,     hint: undefined,     position: '236',     internalPosition: undefined,     internalQuery: undefined,     where: undefined,     schema: undefined,     table: undefined,     column: undefined,     dataType: undefined,     constraint: undefined,     file: 'parse_relation.c',     line: '1498',     routine: 'parserOpenTable'   } }
+Dec 22 02:32:07.72
+/
+Database error (getPublicSiteData): Error: Failed query: select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2 params: indusfitclub,1     at p.queryWithCache (.next/server/chunks/185.js:29:920)     at async (.next/server/chunks/185.js:28:3256)     at async p (.next/server/chunks/687.js:1:1947)     at async q (.next/server/chunks/687.js:1:2217)     at async Module.t (.next/server/app/page.js:1:1279) {   query: 'select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2',   params: [Array],   [cause]: error: relation "tenants" does not exist       at async (.next/server/chunks/185.js:28:3466)       at async p.queryWithCache (.next/server/chunks/185.js:29:895)       at async (.next/server/chunks/185.js:28:3256)       at async p (.next/server/chunks/687.js:1:1947)       at async q (.next/server/chunks/687.js:1:2217)       at async Module.t (.next/server/app/page.js:1:1279) {     length: 107,     severity: 'ERROR',     code: '42P01',     detail: undefined,     hint: undefined,     position: '236',     internalPosition: undefined,     internalQuery: undefined,     where: undefined,     schema: undefined,     table: undefined,     column: undefined,     dataType: undefined,     constraint: undefined,     file: 'parse_relation.c',     line: '1498',     routine: 'parserOpenTable'   } }
+Dec 22 02:32:06.19
+/
+Error: Database request could not be completed. Please try again.     at o (.next/server/chunks/687.js:1:1666)     at q (.next/server/chunks/687.js:1:3157)     at async u (.next/server/app/page.js:1:2753) {   digest: '2946370543',   [cause]: Error: Failed query: select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2   params: indusfitclub,1       at p.queryWithCache (.next/server/chunks/185.js:29:920)       at async (.next/server/chunks/185.js:28:3256)       at async p (.next/server/chunks/687.js:1:1947)       at async q (.next/server/chunks/687.js:1:2217)       at async u (.next/server/app/page.js:1:2753) {     query: 'select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2',     params: [ 'indusfitclub', 1 ],     [cause]: error: relation "tenants" does not exist         at async (.next/server/chunks/185.js:28:3466)         at async p.queryWithCache (.next/server/chunks/185.js:29:895)         at async (.next/server/chunks/185.js:28:3256)         at async p (.next/server/chunks/687.js:1:1947)         at async q (.next/server/chunks/687.js:1:2217)         at async u (.next/server/app/page.js:1:2753) {       length: 107,       severity: 'ERROR',       code: '42P01',       detail: undefined,       hint: undefined,       position: '236',       internalPosition: undefined,       internalQuery: undefined,       where: undefined,       schema: undefined,       table: undefined,       column: undefined,       dataType: undefined,       constraint: undefined,       file: 'parse_relation.c',       line: '1498',       routine: 'parserOpenTable'     }   } }
+Dec 22 02:32:06.19
+/
+Database error (getPublicSiteData): Error: Failed query: select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2 params: indusfitclub,1     at p.queryWithCache (.next/server/chunks/185.js:29:920)     at async (.next/server/chunks/185.js:28:3256)     at async p (.next/server/chunks/687.js:1:1947)     at async q (.next/server/chunks/687.js:1:2217)     at async u (.next/server/app/page.js:1:2753) {   query: 'select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2',   params: [Array],   [cause]: error: relation "tenants" does not exist       at async (.next/server/chunks/185.js:28:3466)       at async p.queryWithCache (.next/server/chunks/185.js:29:895)       at async (.next/server/chunks/185.js:28:3256)       at async p (.next/server/chunks/687.js:1:1947)       at async q (.next/server/chunks/687.js:1:2217)       at async u (.next/server/app/page.js:1:2753) {     length: 107,     severity: 'ERROR',     code: '42P01',     detail: undefined,     hint: undefined,     position: '236',     internalPosition: undefined,     internalQuery: undefined,     where: undefined,     schema: undefined,     table: undefined,     column: undefined,     dataType: undefined,     constraint: undefined,     file: 'parse_relation.c',     line: '1498',     routine: 'parserOpenTable'   } }
+Dec 22 02:32:06.18
+/
+[Error: An error occurred in the Server Components render. The specific message is omitted in production builds to avoid leaking sensitive details. A digest property is included on this error instance which may provide additional details about the nature of the error.] {   digest: '4014846508' }
+Dec 22 02:32:06.18
+/
+Database error (getPublicSiteData): Error: Failed query: select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2 params: indusfitclub,1     at p.queryWithCache (.next/server/chunks/185.js:29:920)     at async (.next/server/chunks/185.js:28:3256)     at async p (.next/server/chunks/687.js:1:1947)     at async q (.next/server/chunks/687.js:1:2217)     at async Module.t (.next/server/app/page.js:1:1279) {   query: 'select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2',   params: [Array],   [cause]: error: relation "tenants" does not exist       at async (.next/server/chunks/185.js:28:3466)       at async p.queryWithCache (.next/server/chunks/185.js:29:895)       at async (.next/server/chunks/185.js:28:3256)       at async p (.next/server/chunks/687.js:1:1947)       at async q (.next/server/chunks/687.js:1:2217)       at async Module.t (.next/server/app/page.js:1:1279) {     length: 107,     severity: 'ERROR',     code: '42P01',     detail: undefined,     hint: undefined,     position: '236',     internalPosition: undefined,     internalQuery: undefined,     where: undefined,     schema: undefined,     table: undefined,     column: undefined,     dataType: undefined,     constraint: undefined,     file: 'parse_relation.c',     line: '1498',     routine: 'parserOpenTable'   } }
+Dec 22 02:32:04.58
+/
+(node:8) Warning: SECURITY WARNING: The SSL modes 'prefer', 'require', and 'verify-ca' are treated as aliases for 'verify-full'. In the next major version (pg-connection-string v3.0.0 and pg v9.0.0), these modes will adopt standard libpq semantics, which have weaker security guarantees.  To prepare for this change: - If you want the current behavior, explicitly use 'sslmode=verify-full' - If you want libpq compatibility now, use 'uselibpqcompat=true&sslmode=require'  See https://www.postgresql.org/docs/current/libpq-ssl.html for libpq SSL mode definitions.
+Dec 22 02:30:54.20
+/
+Database error (getPublicSiteData): Error: Failed query: select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2 params: indusfitclub,1     at p.queryWithCache (.next/server/chunks/185.js:29:920)     at async (.next/server/chunks/185.js:28:3256)     at async p (.next/server/chunks/687.js:1:1947)     at async q (.next/server/chunks/687.js:1:2217)     at async Module.t (.next/server/app/page.js:1:1279) {   query: 'select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2',   params: [Array],   [cause]: error: relation "tenants" does not exist       at async (.next/server/chunks/185.js:28:3466)       at async p.queryWithCache (.next/server/chunks/185.js:29:895)       at async (.next/server/chunks/185.js:28:3256)       at async p (.next/server/chunks/687.js:1:1947)       at async q (.next/server/chunks/687.js:1:2217)       at async Module.t (.next/server/app/page.js:1:1279) {     length: 107,     severity: 'ERROR',     code: '42P01',     detail: undefined,     hint: undefined,     position: '236',     internalPosition: undefined,     internalQuery: undefined,     where: undefined,     schema: undefined,     table: undefined,     column: undefined,     dataType: undefined,     constraint: undefined,     file: 'parse_relation.c',     line: '1498',     routine: 'parserOpenTable'   } }
+Dec 22 02:30:53.43
+/
+Database error (getPublicSiteData): Error: Failed query: select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2 params: indusfitclub,1     at p.queryWithCache (.next/server/chunks/185.js:29:920)     at async (.next/server/chunks/185.js:28:3256)     at async p (.next/server/chunks/687.js:1:1947)     at async q (.next/server/chunks/687.js:1:2217)     at async Module.t (.next/server/app/page.js:1:1279) {   query: 'select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2',   params: [Array],   [cause]: error: relation "tenants" does not exist       at async (.next/server/chunks/185.js:28:3466)       at async p.queryWithCache (.next/server/chunks/185.js:29:895)       at async (.next/server/chunks/185.js:28:3256)       at async p (.next/server/chunks/687.js:1:1947)       at async q (.next/server/chunks/687.js:1:2217)       at async Module.t (.next/server/app/page.js:1:1279) {     length: 107,     severity: 'ERROR',     code: '42P01',     detail: undefined,     hint: undefined,     position: '236',     internalPosition: undefined,     internalQuery: undefined,     where: undefined,     schema: undefined,     table: undefined,     column: undefined,     dataType: undefined,     constraint: undefined,     file: 'parse_relation.c',     line: '1498',     routine: 'parserOpenTable'   } }
+Dec 22 02:30:52.56
+/
+[Error: An error occurred in the Server Components render. The specific message is omitted in production builds to avoid leaking sensitive details. A digest property is included on this error instance which may provide additional details about the nature of the error.] {   digest: '4014846508' }
+Dec 22 02:30:52.55
+/
+Error: Database request could not be completed. Please try again.     at o (.next/server/chunks/687.js:1:1666)     at q (.next/server/chunks/687.js:1:3157)     at async u (.next/server/app/page.js:1:2753) {   digest: '2946370543',   [cause]: Error: Failed query: select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2   params: indusfitclub,1       at p.queryWithCache (.next/server/chunks/185.js:29:920)       at async (.next/server/chunks/185.js:28:3256)       at async p (.next/server/chunks/687.js:1:1947)       at async q (.next/server/chunks/687.js:1:2217)       at async u (.next/server/app/page.js:1:2753) {     query: 'select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2',     params: [ 'indusfitclub', 1 ],     [cause]: error: relation "tenants" does not exist         at async (.next/server/chunks/185.js:28:3466)         at async p.queryWithCache (.next/server/chunks/185.js:29:895)         at async (.next/server/chunks/185.js:28:3256)         at async p (.next/server/chunks/687.js:1:1947)         at async q (.next/server/chunks/687.js:1:2217)         at async u (.next/server/app/page.js:1:2753) {       length: 107,       severity: 'ERROR',       code: '42P01',       detail: undefined,       hint: undefined,       position: '236',       internalPosition: undefined,       internalQuery: undefined,       where: undefined,       schema: undefined,       table: undefined,       column: undefined,       dataType: undefined,       constraint: undefined,       file: 'parse_relation.c',       line: '1498',       routine: 'parserOpenTable'     }   } }
+Dec 22 02:30:52.55
+/
+Database error (getPublicSiteData): Error: Failed query: select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2 params: indusfitclub,1     at p.queryWithCache (.next/server/chunks/185.js:29:920)     at async (.next/server/chunks/185.js:28:3256)     at async p (.next/server/chunks/687.js:1:1947)     at async q (.next/server/chunks/687.js:1:2217)     at async u (.next/server/app/page.js:1:2753) {   query: 'select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2',   params: [Array],   [cause]: error: relation "tenants" does not exist       at async (.next/server/chunks/185.js:28:3466)       at async p.queryWithCache (.next/server/chunks/185.js:29:895)       at async (.next/server/chunks/185.js:28:3256)       at async p (.next/server/chunks/687.js:1:1947)       at async q (.next/server/chunks/687.js:1:2217)       at async u (.next/server/app/page.js:1:2753) {     length: 107,     severity: 'ERROR',     code: '42P01',     detail: undefined,     hint: undefined,     position: '236',     internalPosition: undefined,     internalQuery: undefined,     where: undefined,     schema: undefined,     table: undefined,     column: undefined,     dataType: undefined,     constraint: undefined,     file: 'parse_relation.c',     line: '1498',     routine: 'parserOpenTable'   } }
+Dec 22 02:30:52.55
+/
+Database error (getPublicSiteData): Error: Failed query: select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2 params: indusfitclub,1     at p.queryWithCache (.next/server/chunks/185.js:29:920)     at async (.next/server/chunks/185.js:28:3256)     at async p (.next/server/chunks/687.js:1:1947)     at async q (.next/server/chunks/687.js:1:2217)     at async Module.t (.next/server/app/page.js:1:1279) {   query: 'select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2',   params: [Array],   [cause]: error: relation "tenants" does not exist       at async (.next/server/chunks/185.js:28:3466)       at async p.queryWithCache (.next/server/chunks/185.js:29:895)       at async (.next/server/chunks/185.js:28:3256)       at async p (.next/server/chunks/687.js:1:1947)       at async q (.next/server/chunks/687.js:1:2217)       at async Module.t (.next/server/app/page.js:1:1279) {     length: 107,     severity: 'ERROR',     code: '42P01',     detail: undefined,     hint: undefined,     position: '236',     internalPosition: undefined,     internalQuery: undefined,     where: undefined,     schema: undefined,     table: undefined,     column: undefined,     dataType: undefined,     constraint: undefined,     file: 'parse_relation.c',     line: '1498',     routine: 'parserOpenTable'   } }
+Dec 22 02:30:51.96
+/
+Database error (getPublicSiteData): Error: Failed query: select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2 params: indusfitclub,1     at p.queryWithCache (.next/server/chunks/185.js:29:920)     at async (.next/server/chunks/185.js:28:3256)     at async p (.next/server/chunks/687.js:1:1947)     at async q (.next/server/chunks/687.js:1:2217)     at async Module.t (.next/server/app/page.js:1:1279) {   query: 'select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2',   params: [Array],   [cause]: error: relation "tenants" does not exist       at async (.next/server/chunks/185.js:28:3466)       at async p.queryWithCache (.next/server/chunks/185.js:29:895)       at async (.next/server/chunks/185.js:28:3256)       at async p (.next/server/chunks/687.js:1:1947)       at async q (.next/server/chunks/687.js:1:2217)       at async Module.t (.next/server/app/page.js:1:1279) {     length: 107,     severity: 'ERROR',     code: '42P01',     detail: undefined,     hint: undefined,     position: '236',     internalPosition: undefined,     internalQuery: undefined,     where: undefined,     schema: undefined,     table: undefined,     column: undefined,     dataType: undefined,     constraint: undefined,     file: 'parse_relation.c',     line: '1498',     routine: 'parserOpenTable'   } }
+Dec 22 02:30:51.96
+/
+Error: Database request could not be completed. Please try again.     at o (.next/server/chunks/687.js:1:1666)     at q (.next/server/chunks/687.js:1:3157)     at async u (.next/server/app/page.js:1:2753) {   digest: '2946370543',   [cause]: Error: Failed query: select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2   params: indusfitclub,1       at p.queryWithCache (.next/server/chunks/185.js:29:920)       at async (.next/server/chunks/185.js:28:3256)       at async p (.next/server/chunks/687.js:1:1947)       at async q (.next/server/chunks/687.js:1:2217)       at async u (.next/server/app/page.js:1:2753) {     query: 'select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2',     params: [ 'indusfitclub', 1 ],     [cause]: error: relation "tenants" does not exist         at async (.next/server/chunks/185.js:28:3466)         at async p.queryWithCache (.next/server/chunks/185.js:29:895)         at async (.next/server/chunks/185.js:28:3256)         at async p (.next/server/chunks/687.js:1:1947)         at async q (.next/server/chunks/687.js:1:2217)         at async u (.next/server/app/page.js:1:2753) {       length: 107,       severity: 'ERROR',       code: '42P01',       detail: undefined,       hint: undefined,       position: '236',       internalPosition: undefined,       internalQuery: undefined,       where: undefined,       schema: undefined,       table: undefined,       column: undefined,       dataType: undefined,       constraint: undefined,       file: 'parse_relation.c',       line: '1498',       routine: 'parserOpenTable'     }   } }
+Dec 22 02:30:51.95
+/
+Database error (getPublicSiteData): Error: Failed query: select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2 params: indusfitclub,1     at p.queryWithCache (.next/server/chunks/185.js:29:920)     at async (.next/server/chunks/185.js:28:3256)     at async p (.next/server/chunks/687.js:1:1947)     at async q (.next/server/chunks/687.js:1:2217)     at async u (.next/server/app/page.js:1:2753) {   query: 'select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2',   params: [Array],   [cause]: error: relation "tenants" does not exist       at async (.next/server/chunks/185.js:28:3466)       at async p.queryWithCache (.next/server/chunks/185.js:29:895)       at async (.next/server/chunks/185.js:28:3256)       at async p (.next/server/chunks/687.js:1:1947)       at async q (.next/server/chunks/687.js:1:2217)       at async u (.next/server/app/page.js:1:2753) {     length: 107,     severity: 'ERROR',     code: '42P01',     detail: undefined,     hint: undefined,     position: '236',     internalPosition: undefined,     internalQuery: undefined,     where: undefined,     schema: undefined,     table: undefined,     column: undefined,     dataType: undefined,     constraint: undefined,     file: 'parse_relation.c',     line: '1498',     routine: 'parserOpenTable'   } }
+Dec 22 02:30:46.57
+/
+(node:8) Warning: SECURITY WARNING: The SSL modes 'prefer', 'require', and 'verify-ca' are treated as aliases for 'verify-full'. In the next major version (pg-connection-string v3.0.0 and pg v9.0.0), these modes will adopt standard libpq semantics, which have weaker security guarantees.  To prepare for this change: - If you want the current behavior, explicitly use 'sslmode=verify-full' - If you want libpq compatibility now, use 'uselibpqcompat=true&sslmode=require'  See https://www.postgresql.org/docs/current/libpq-ssl.html for libpq SSL mode definitions.
+Dec 22 02:30:46.04
+/
+(node:8) Warning: SECURITY WARNING: The SSL modes 'prefer', 'require', and 'verify-ca' are treated as aliases for 'verify-full'. In the next major version (pg-connection-string v3.0.0 and pg v9.0.0), these modes will adopt standard libpq semantics, which have weaker security guarantees.  To prepare for this change: - If you want the current behavior, explicitly use 'sslmode=verify-full' - If you want libpq compatibility now, use 'uselibpqcompat=true&sslmode=require'  See https://www.postgresql.org/docs/current/libpq-ssl.html for libpq SSL mode definitions.
+
+No more logs to show within selected timeline
+
+    (node:8) Warning: SECURITY WARNING: The SSL modes 'prefer', 'require', and 'verify-ca' are treated as aliases for 'verify-full'.
+    In the next major version (pg-connection-string v3.0.0 and pg v9.0.0), these modes will adopt standard libpq semantics, which have weaker security guarantees.
+
+    To prepare for this change:
+    - If you want the current behavior, explicitly use 'sslmode=verify-full'
+    - If you want libpq compatibility now, use 'uselibpqcompat=true&sslmode=require'
+
+    See https://www.postgresql.org/docs/current/libpq-ssl.html for libpq SSL mode definitions.
+    Database error (getPublicSiteData): Error: Failed query: select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2
+    params: indusfitclub,1
+        at p.queryWithCache (.next/server/chunks/185.js:29:920)
+        at async (.next/server/chunks/185.js:28:3256)
+        at async p (.next/server/chunks/687.js:1:1947)
+        at async q (.next/server/chunks/687.js:1:2217)
+        at async u (.next/server/app/page.js:1:2753) {
+      query: 'select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2',
+      params: [Array],
+      [cause]: error: relation "tenants" does not exist
+          at async (.next/server/chunks/185.js:28:3466)
+          at async p.queryWithCache (.next/server/chunks/185.js:29:895)
+          at async (.next/server/chunks/185.js:28:3256)
+          at async p (.next/server/chunks/687.js:1:1947)
+          at async q (.next/server/chunks/687.js:1:2217)
+          at async u (.next/server/app/page.js:1:2753) {
+        length: 107,
+        severity: 'ERROR',
+        code: '42P01',
+        detail: undefined,
+        hint: undefined,
+        position: '236',
+        internalPosition: undefined,
+        internalQuery: undefined,
+        where: undefined,
+        schema: undefined,
+        table: undefined,
+        column: undefined,
+        dataType: undefined,
+        constraint: undefined,
+        file: 'parse_relation.c',
+        line: '1498',
+        routine: 'parserOpenTable'
+      }
+    }
+    Error: Database request could not be completed. Please try again.
+        at o (.next/server/chunks/687.js:1:1666)
+        at q (.next/server/chunks/687.js:1:3157)
+        at async u (.next/server/app/page.js:1:2753) {
+      digest: '2946370543',
+      [cause]: Error: Failed query: select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2
+      params: indusfitclub,1
+          at p.queryWithCache (.next/server/chunks/185.js:29:920)
+          at async (.next/server/chunks/185.js:28:3256)
+          at async p (.next/server/chunks/687.js:1:1947)
+          at async q (.next/server/chunks/687.js:1:2217)
+          at async u (.next/server/app/page.js:1:2753) {
+        query: 'select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2',
+        params: [ 'indusfitclub', 1 ],
+        [cause]: error: relation "tenants" does not exist
+            at async (.next/server/chunks/185.js:28:3466)
+            at async p.queryWithCache (.next/server/chunks/185.js:29:895)
+            at async (.next/server/chunks/185.js:28:3256)
+            at async p (.next/server/chunks/687.js:1:1947)
+            at async q (.next/server/chunks/687.js:1:2217)
+            at async u (.next/server/app/page.js:1:2753) {
+          length: 107,
+          severity: 'ERROR',
+          code: '42P01',
+          detail: undefined,
+          hint: undefined,
+          position: '236',
+          internalPosition: undefined,
+          internalQuery: undefined,
+          where: undefined,
+          schema: undefined,
+          table: undefined,
+          column: undefined,
+          dataType: undefined,
+          constraint: undefined,
+          file: 'parse_relation.c',
+          line: '1498',
+          routine: 'parserOpenTable'
+        }
+      }
+    }
+    Database error (getPublicSiteData): Error: Failed query: select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2
+    params: indusfitclub,1
+        at p.queryWithCache (.next/server/chunks/185.js:29:920)
+        at async (.next/server/chunks/185.js:28:3256)
+        at async p (.next/server/chunks/687.js:1:1947)
+        at async q (.next/server/chunks/687.js:1:2217)
+        at async Module.t (.next/server/app/page.js:1:1279) {
+      query: 'select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2',
+      params: [Array],
+      [cause]: error: relation "tenants" does not exist
+          at async (.next/server/chunks/185.js:28:3466)
+          at async p.queryWithCache (.next/server/chunks/185.js:29:895)
+          at async (.next/server/chunks/185.js:28:3256)
+          at async p (.next/server/chunks/687.js:1:1947)
+          at async q (.next/server/chunks/687.js:1:2217)
+          at async Module.t (.next/server/app/page.js:1:1279) {
+        length: 107,
+        severity: 'ERROR',
+        code: '42P01',
+        detail: undefined,
+        hint: undefined,
+        position: '236',
+        internalPosition: undefined,
+        internalQuery: undefined,
+        where: undefined,
+        schema: undefined,
+        table: undefined,
+        column: undefined,
+        dataType: undefined,
+        constraint: undefined,
+        file: 'parse_relation.c',
+        line: '1498',
+        routine: 'parserOpenTable'
+      }
+    }
+    Database error (getPublicSiteData): Error: Failed query: select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2
+    params: indusfitclub,1
+        at p.queryWithCache (.next/server/chunks/185.js:29:920)
+        at async (.next/server/chunks/185.js:28:3256)
+        at async p (.next/server/chunks/687.js:1:1947)
+        at async q (.next/server/chunks/687.js:1:2217)
+        at async Module.t (.next/server/app/page.js:1:1279) {
+      query: 'select "id", "slug", "name", "domain", "gst_number", "gst_rate", "invoice_prefix", "currency", "timezone", "status", "plan_tier", "modules_json", "website_hero_title", "website_hero_subtitle", "website_offer_banner", "created_at" from "tenants" where "tenants"."slug" = $1 limit $2',
+      params: [Array],
+      [cause]: error: relation "tenants" does not exist
+          at async (.next/server/chunks/185.js:28:3466)
+          at async p.queryWithCache (.next/server/chunks/185.js:29:895)
+          at async (.next/server/chunks/185.js:28:3256)
+          at async p (.next/server/chunks/687.js:1:1947)
+          at async q (.next/server/chunks/687.js:1:2217)
+          at async Module.t (.next/server/app/page.js:1:1279) 
+    {
+    length: 107,
+    severity: "ERROR",
+    code: "42P01",
+    detail: undefined,
+    hint: undefined,
+    position: "236",
+    internalPosition: undefined,
+    internalQuery: undefined,
+    where: undefined,
+    schema: undefined,
+    table: undefined,
+    column: undefined,
+    dataType: undefined,
+    constraint: undefined,
+    file: "parse_relation.c",
+    line: "1498",
+    routine: "parserOpenTable"
+    }
+    }
+
+Details
+Request
+Execution
+Deployment
+Log
+indusitclub – Logs – Vercel
+02:25:30

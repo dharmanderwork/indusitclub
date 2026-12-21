@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { and, eq, ne } from 'drizzle-orm';
-import { createPool, db } from './index.ts';
+import { db } from './index.ts';
+import { ensureDatabaseReady } from './bootstrap.ts';
 import { users } from './schema.ts';
 import { ensureMemberProfileForAuthUser, resolveConfiguredTenant } from './queries.ts';
 import {
@@ -19,19 +20,9 @@ let authSchemaEnsured = false;
 
 export async function ensureAuthSchema(): Promise<void> {
   if (authSchemaEnsured) return;
-  const pool = createPool();
-  await pool.query(
-    `ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash text NOT NULL DEFAULT ''`,
-  );
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS sessions (
-      id serial PRIMARY KEY,
-      token_hash text NOT NULL UNIQUE,
-      user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      expires_at timestamp NOT NULL,
-      created_at timestamp NOT NULL DEFAULT now()
-    )
-  `);
+  await ensureDatabaseReady({
+    ensurePrimaryTenant: process.env['ALLOW_DEMO_SEED'] !== 'true',
+  });
   authSchemaEnsured = true;
 }
 

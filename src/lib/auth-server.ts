@@ -1,5 +1,6 @@
 import { and, eq, gt } from 'drizzle-orm';
 import { db } from '../db/index.ts';
+import { ensureDatabaseReady } from '../db/bootstrap.ts';
 import { sessions, users } from '../db/schema.ts';
 import { generateSessionToken, hashSessionToken } from './auth-crypto.ts';
 import type { UserRole } from '../../lib/types';
@@ -87,6 +88,9 @@ export async function revokeDbSessionFromRequest(req: Request): Promise<void> {
   const token = bearerToken || cookieToken;
   if (!token) return;
 
+  await ensureDatabaseReady({
+    ensurePrimaryTenant: process.env['ALLOW_DEMO_SEED'] !== 'true',
+  });
   await db.delete(sessions).where(eq(sessions.tokenHash, hashSessionToken(token)));
 }
 
@@ -113,6 +117,9 @@ export async function verifyAuthRequest(req: Request): Promise<AuthenticatedUser
   if (!rawToken) return null;
 
   try {
+    await ensureDatabaseReady({
+      ensurePrimaryTenant: process.env['ALLOW_DEMO_SEED'] !== 'true',
+    });
     const tokenHash = hashSessionToken(rawToken);
     const now = new Date();
     const [row] = await db

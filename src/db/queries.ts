@@ -20,6 +20,7 @@ import {
   trainers,
   users,
 } from './schema.ts';
+import { ensureDatabaseReady } from './bootstrap.ts';
 import { ensureSeeded } from './seed.ts';
 import {
   getActiveClientSelector,
@@ -52,6 +53,9 @@ function wrapDbError(context: string, error: unknown): never {
 }
 
 export async function resolveConfiguredTenant(overrideSelector?: string) {
+  await ensureDatabaseReady({
+    ensurePrimaryTenant: process.env['ALLOW_DEMO_SEED'] !== 'true',
+  });
   await ensureSeeded();
   const selector = overrideSelector
     ? parseClientSelector(overrideSelector)

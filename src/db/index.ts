@@ -17,9 +17,12 @@ function buildPoolConfig(): PoolConfig {
 
   if (databaseUrl) {
     const isLocal = /localhost|127\.0\.0\.1/i.test(databaseUrl);
+    const normalizedUrl = isLocal
+      ? databaseUrl
+      : databaseUrl.replace(/([?&])sslmode=(prefer|require|verify-ca)\b/i, '$1sslmode=verify-full');
     return {
       ...base,
-      connectionString: databaseUrl,
+      connectionString: normalizedUrl,
       ssl: isLocal ? false : { rejectUnauthorized: true },
     };
   }
