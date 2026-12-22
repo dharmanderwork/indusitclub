@@ -14,6 +14,7 @@ import {
   applyPaymentOrRefund,
   calculateGstInvoice,
   calculateMembershipEndDate,
+  canApprovePendingMember,
   canAssignTargetRole,
   canPerformAction,
   deductPtSession,
@@ -23,6 +24,8 @@ import {
   formatInvoiceNumber,
   getSameDayVisitingBranchId,
   hasBookingConflict,
+  isWebsiteSignupMember,
+  resolveMemberRegistrationStatus,
   resolveStaffOnboardingDecision,
   ROLE_META,
   scopeRecordsByTenantAndBranch,
@@ -366,6 +369,18 @@ export function GymPortalApp({
       const memberCode = `${prefix}-${1001 + bundle.members.length}`;
       const startDate = nowIso.slice(0, 10);
       const endDate = calculateMembershipEndDate(startDate, plan.durationDays, 0);
+      const initialStatus = resolveMemberRegistrationStatus(role);
+      const assignedTrainerId =
+        payload.assignedTrainerId !== undefined && payload.assignedTrainerId !== null && String(payload.assignedTrainerId) !== ''
+          ? Number(payload.assignedTrainerId)
+          : bundle.trainers[0]?.id ?? null;
+      const ptPackageId =
+        payload.ptPackageId !== undefined && payload.ptPackageId !== null && String(payload.ptPackageId) !== ''
+          ? Number(payload.ptPackageId)
+          : null;
+      const ptPkg = ptPackageId ? bundle.ptPackages.find((p) => p.id === ptPackageId) ?? null : null;
+      const ptTrainer = assignedTrainerId ? bundle.trainers.find((t) => t.id === assignedTrainerId) ?? null : null;
+
       const newMember = {
         id: nextId,
         tenantId: tenant.id,
@@ -379,21 +394,22 @@ export function GymPortalApp({
         email,
         address: branch.city,
         emergencyContact: '',
-        status: 'Active',
+        status: initialStatus,
         planId: plan.id,
         planName: plan.name,
         startDate,
         endDate,
         frozenDays: 0,
-        assignedTrainerId: bundle.trainers[0]?.id ?? null,
+        assignedTrainerId,
         healthNotes: String(payload.healthNotes ?? ''),
         goals: String(payload.goals ?? 'General Fitness'),
         weightKg: 70,
         bodyFatPct: 18,
       };
 
+      const subtotalInr = plan.priceInr + plan.joiningFeeInr + (ptPkg?.priceInr ?? 0);
       const gst = calculateGstInvoice({
-        subtotalInr: plan.priceInr + plan.joiningFeeInr,
+        subtotalInr,
         discountInr,
         gstRate: tenant.gstRate,
       });
@@ -409,9 +425,11 @@ export function GymPortalApp({
         memberId: newMember.id,
         memberName: newMember.fullName,
         invoiceNumber: invNumber,
-        description: `${plan.name} (${plan.durationDays} Days)`,
-        category: 'Membership',
-        subtotalInr: plan.priceInr + plan.joiningFeeInr,
+        description: ptPkg
+          ? `${plan.name} (${plan.durationDays} Days) + ${ptPkg.name}`
+          : `${plan.name} (${plan.durationDays} Days)`,
+        category: ptPkg ? 'Membership + PT' : 'Membership',
+        subtotalInr,
         discountInr,
         gstRate: tenant.gstRate,
         gstAmountInr: gst.gstAmountInr,
@@ -441,12 +459,184 @@ export function GymPortalApp({
               },
             ]
           : [];
+      const newPurchases = ptPkg
+        ? [
+            {
+              id: Math.max(0, ...bundle.ptPurchases.map((p) => p.id)) + 1,
+              tenantId: tenant.id,
+              branchId: branch.id,
+              memberId: newMember.id,
+              memberName: newMember.fullName,
+              packageId: ptPkg.id,
+              trainerId: ptTrainer?.id ?? bundle.trainers[0]?.id ?? 1,
+              trainerName: ptTrainer?.fullName ?? bundle.trainers[0]?.fullName ?? 'Assigned Coach',
+              packageName: ptPkg.name,
+              totalSessions: ptPkg.sessionsCount,
+              remainingSessions: ptPkg.sessionsCount,
+              validUntil: calculateMembershipEndDate(startDate, ptPkg.validityDays, 0),
+              status: initialStatus === 'Active' ? 'Active' : 'Pending Approval',
+            },
+          ]
+        : [];
 
       setBundle({
         ...bundle,
         members: [newMember, ...bundle.members],
         invoices: [newInv, ...bundle.invoices],
         payments: [...newPay, ...bundle.payments],
+        ptPurchases: [...newPurchases, ...bundle.ptPurchases],
+      });
+      return {
+        ok: true,
+        warning:
+          initialStatus === 'Pending Approval'
+            ? 'Submitted as Pending Approval. A branch manager or admin must activate this member before check-in.'
+            : undefined,
+      };
+    }
+
+    if (action === 'approve_member') {
+      const memberId = Number(payload.memberId);
+      const member = bundle.members.find((m) => m.id === memberId);
+      if (!member) return { ok: false, error: 'Member not found.' };
+      if (member.status !== 'Pending Approval') {
+        return { ok: false, error: 'Only pending members can be approved.' };
+      }
+      const isWebsite = isWebsiteSignupMember(member);
+      if (!canApprovePendingMember({ actorRole: role, isWebsiteSignup: isWebsite })) {
+        return {
+          ok: false,
+          error: isWebsite
+            ? 'You are not permitted to approve website signups.'
+            : 'Front desk cannot approve desk-submitted members. Ask a Branch Manager or Admin.',
+        };
+      }
+      const branchId = Number(payload.branchId ?? member.branchId);
+      const planId = Number(payload.planId ?? member.planId ?? bundle.plans[0]?.id);
+      const branch = bundle.branches.find((b) => b.id === branchId) ?? bundle.branches[0];
+      const plan = bundle.plans.find((p) => p.id === planId) ?? bundle.plans[0];
+      if (!branch || !plan) {
+        return { ok: false, error: 'Valid branch and plan are required to approve.' };
+      }
+      const phone = String(payload.phone ?? member.phone).trim() || member.phone;
+      const assignedTrainerId =
+        payload.assignedTrainerId !== undefined && payload.assignedTrainerId !== null && String(payload.assignedTrainerId) !== ''
+          ? Number(payload.assignedTrainerId)
+          : member.assignedTrainerId;
+      const ptPackageId =
+        payload.ptPackageId !== undefined && payload.ptPackageId !== null && String(payload.ptPackageId) !== ''
+          ? Number(payload.ptPackageId)
+          : null;
+      const ptPkg = ptPackageId ? bundle.ptPackages.find((p) => p.id === ptPackageId) ?? null : null;
+      const ptTrainer = assignedTrainerId ? bundle.trainers.find((t) => t.id === assignedTrainerId) ?? null : null;
+      const startDate = nowIso.slice(0, 10);
+      const endDate = calculateMembershipEndDate(startDate, plan.durationDays, 0);
+
+      const updatedMembers = bundle.members.map((m) =>
+        m.id === member.id
+          ? {
+              ...m,
+              branchId: branch.id,
+              phone,
+              status: 'Active',
+              planId: plan.id,
+              planName: plan.name,
+              startDate,
+              endDate,
+              assignedTrainerId,
+              qrToken: `${tenant.slug.toUpperCase()}:${m.memberCode}:${branch.code}`,
+            }
+          : m,
+      );
+
+      let updatedPurchases = bundle.ptPurchases.map((p) =>
+        p.memberId === member.id && p.status === 'Pending Approval'
+          ? { ...p, status: 'Active' }
+          : p,
+      );
+      if (ptPkg) {
+        updatedPurchases = [
+          {
+            id: Math.max(0, ...bundle.ptPurchases.map((p) => p.id)) + 1,
+            tenantId: tenant.id,
+            branchId: branch.id,
+            memberId: member.id,
+            memberName: member.fullName,
+            packageId: ptPkg.id,
+            trainerId: ptTrainer?.id ?? bundle.trainers[0]?.id ?? 1,
+            trainerName: ptTrainer?.fullName ?? bundle.trainers[0]?.fullName ?? 'Assigned Coach',
+            packageName: ptPkg.name,
+            totalSessions: ptPkg.sessionsCount,
+            remainingSessions: ptPkg.sessionsCount,
+            validUntil: calculateMembershipEndDate(startDate, ptPkg.validityDays, 0),
+            status: 'Active',
+          },
+          ...updatedPurchases,
+        ];
+      }
+
+      const existingInv = bundle.invoices.some((i) => i.memberId === member.id);
+      let nextInvoices = bundle.invoices;
+      let nextPayments = bundle.payments;
+      if (!existingInv) {
+        const subtotalInr = plan.priceInr + plan.joiningFeeInr + (ptPkg?.priceInr ?? 0);
+        const gst = calculateGstInvoice({ subtotalInr, discountInr: 0, gstRate: tenant.gstRate });
+        const paidNowInput = Number(payload.paidNowInr ?? -1);
+        const paidInr = paidNowInput >= 0 ? Math.min(gst.totalInr, Math.round(paidNowInput)) : 0;
+        const balanceDueInr = Math.max(0, gst.totalInr - paidInr);
+        const invId = Math.max(0, ...bundle.invoices.map((i) => i.id)) + 1;
+        const invNumber = formatInvoiceNumber(tenant.invoicePrefix, bundle.invoices.length + 1);
+        const paymentMode = String(payload.paymentMode ?? 'UPI');
+        const newInv = {
+          id: invId,
+          tenantId: tenant.id,
+          branchId: branch.id,
+          memberId: member.id,
+          memberName: member.fullName,
+          invoiceNumber: invNumber,
+          description: ptPkg
+            ? `${plan.name} (${plan.durationDays} Days) + ${ptPkg.name}`
+            : `${plan.name} (${plan.durationDays} Days)`,
+          category: ptPkg ? 'Membership + PT' : 'Membership',
+          subtotalInr,
+          discountInr: 0,
+          gstRate: tenant.gstRate,
+          gstAmountInr: gst.gstAmountInr,
+          totalInr: gst.totalInr,
+          paidInr,
+          balanceDueInr,
+          status: balanceDueInr === 0 ? 'Paid' : paidInr > 0 ? 'Partial' : 'Unpaid',
+          dueDate: startDate,
+          issuedAt: nowIso,
+        };
+        nextInvoices = [newInv, ...bundle.invoices];
+        if (paidInr > 0) {
+          nextPayments = [
+            {
+              id: Math.max(0, ...bundle.payments.map((p) => p.id)) + 1,
+              tenantId: tenant.id,
+              branchId: branch.id,
+              invoiceId: newInv.id,
+              memberId: member.id,
+              amountInr: paidInr,
+              paymentMode,
+              referenceNo: `${paymentMode.slice(0, 3).toUpperCase()}-${Date.now().toString().slice(-6)}`,
+              type: 'Payment',
+              reason: 'Initial payment on approval',
+              approvedBy: ROLE_META[role].label,
+              recordedAt: nowIso,
+            },
+            ...bundle.payments,
+          ];
+        }
+      }
+
+      setBundle({
+        ...bundle,
+        members: updatedMembers,
+        ptPurchases: updatedPurchases,
+        invoices: nextInvoices,
+        payments: nextPayments,
       });
       return { ok: true };
     }
@@ -1233,8 +1423,8 @@ export function GymPortalApp({
   }, [bundle, todayVisitingBranchId]);
 
   const roleMeta = ROLE_META[role];
-  const canSeeFinancialData =
-    roleMeta.canManageBilling || roleMeta.canViewReports || isMemberRole;
+  const canSeeFinancialData = roleMeta.canManageBilling || roleMeta.canViewReports;
+  const showPricing = role !== 'member' && role !== 'trainer' && role !== 'consultant';
 
   const scopedMembers = useMemo(
     () =>
@@ -1363,8 +1553,19 @@ export function GymPortalApp({
       list = list.filter((t) => t.branchId === selectedBranchId);
     }
     if (roleMeta.canViewCommission) return list;
-    return list.map((t) => ({ ...t, commissionPct: 0 }));
-  }, [bundle, role, selectedBranchId, roleMeta.canViewCommission]);
+    return list.map((t) => ({ ...t, commissionPct: 0, consultationFeeInr: showPricing ? t.consultationFeeInr : 0 }));
+  }, [bundle, role, selectedBranchId, roleMeta.canViewCommission, showPricing]);
+
+  const coachProfile = useMemo(() => {
+    if (role !== 'trainer' || !bundle) return undefined;
+    if (authUser?.name) {
+      const match = bundle.trainers.find(
+        (t) => t.fullName.trim().toLowerCase() === authUser.name.trim().toLowerCase(),
+      );
+      if (match) return match;
+    }
+    return scopedTrainers.find((t) => t.roleType === 'Trainer') ?? scopedTrainers[0];
+  }, [role, bundle, authUser, scopedTrainers]);
 
   const scopedTeamUsers = useMemo(() => {
     if (!bundle || !roleMeta.canViewTeam || !bundle.users) return [];
@@ -1609,7 +1810,7 @@ export function GymPortalApp({
       {/* Main Content Shell */}
       <div className="flex-1 md:pl-[248px] flex flex-col min-w-0">
         {/* Desktop Top Bar */}
-        <header className="hidden md:flex sticky top-0 z-20 h-16 items-center justify-between gap-4 bg-white/90 backdrop-blur-md border-b border-black/[0.08] px-6">
+        <header className="hidden md:flex sticky top-0 z-20 h-16 items-center justify-between gap-4 liquid-glass-header px-6">
           <div className="flex items-center gap-3 text-[13px] text-[#24292F] min-w-0">
             <Building2 className="h-4 w-4 text-[#2667FF] shrink-0" />
             <span className="font-medium text-black whitespace-nowrap">{activeTenant.name}</span>
@@ -1665,7 +1866,7 @@ export function GymPortalApp({
         </header>
 
         {/* Compact Native-Style Mobile App Top Bar (52px, respects 15% sticky cap with bottom tray) */}
-        <header className="md:hidden sticky top-0 z-20 h-[52px] flex items-center justify-between gap-2 bg-white/88 backdrop-blur-xl border-b border-black/[0.08] px-4">
+        <header className="md:hidden sticky top-0 z-20 h-[52px] flex items-center justify-between gap-2 liquid-glass-header px-4">
           <div className="min-w-0">
             <p className="font-display text-[16px] font-semibold tracking-[-0.025em] text-black truncate">
               {activeTenant.name}
@@ -1756,9 +1957,12 @@ export function GymPortalApp({
 
           {activeSection === 'members' && (
             <PortalMembersView
+              actorRole={role}
               tenant={activeTenant}
               branches={bundle.branches}
               plans={bundle.plans}
+              trainers={scopedTrainers}
+              ptPackages={bundle.ptPackages}
               members={visibleScopedMembers}
               leads={scopedLeads}
               invoices={visibleScopedInvoices}
@@ -1769,11 +1973,14 @@ export function GymPortalApp({
               canViewLeads={roleMeta.canViewLeads}
               canExportData={roleMeta.canExportData}
               canViewBillingSummary={canSeeFinancialData}
+              canApproveWebsiteMember={roleMeta.canApproveWebsiteMember}
+              canApproveDeskMember={roleMeta.canApproveDeskMember}
               onOpenAssessments={(memberId) => {
                 setFocusedMemberId(memberId);
                 setActiveSection('assessments');
               }}
               onRegisterMember={(p) => runAction('register_member', p)}
+              onApproveMember={(p) => runAction('approve_member', p)}
               onFreezeOrRenew={(p) => runAction('freeze_or_renew_member', p)}
             />
           )}
@@ -1826,15 +2033,14 @@ export function GymPortalApp({
             />
           )}
 
-          {activeSection === 'billing' && (
+          {activeSection === 'billing' && roleMeta.canManageBilling && (
             <PortalBillingView
               tenant={activeTenant}
-              invoices={isMemberRole ? memberOwnInvoices : visibleScopedInvoices}
-              payments={isMemberRole ? memberOwnPayments : visibleScopedPayments}
-              canApproveHighRefund={!isMemberRole && roleMeta.canApproveHighRefund}
-              isMemberView={isMemberRole}
-              memberName={currentMember?.fullName}
-              memberHomeBranchName={currentMemberHomeBranch?.name}
+              invoices={visibleScopedInvoices}
+              payments={visibleScopedPayments}
+              canApproveHighRefund={roleMeta.canApproveHighRefund}
+              canViewRevenue={roleMeta.canViewRevenue}
+              isMemberView={false}
               onRecordPayment={(p) => runAction('record_payment', p)}
             />
           )}
@@ -1849,8 +2055,11 @@ export function GymPortalApp({
               ptPurchases={isMemberRole ? memberOwnPtPurchases : visibleScopedPtPurchases}
               ptSessions={isMemberRole ? memberOwnPtSessions : scopedSessions}
               isMemberView={isMemberRole}
+              isTrainerView={role === 'trainer'}
+              showPricing={showPricing}
               canViewCommission={roleMeta.canViewCommission}
               currentMember={currentMember}
+              coachProfile={coachProfile}
               todayVisitingBranchId={todayVisitingBranchId}
               onScheduleSession={(p) => runAction('schedule_pt_session', p)}
               onUpdateSessionStatus={(p) => runAction('update_pt_status', p)}
@@ -1927,7 +2136,6 @@ export function GymPortalApp({
               branches={bundle.branches}
               member={currentMember}
               todayVisitingBranchId={todayVisitingBranchId}
-              invoices={memberOwnInvoices}
               attendance={memberOwnAttendance}
               ptPurchases={memberOwnPtPurchases}
               ptSessions={memberOwnPtSessions}

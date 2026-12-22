@@ -1032,13 +1032,12 @@ export function PortalTenantsView({
   );
 }
 
-/* 4. Member Self-Service App Home (MBR-01..08) */
+/* 4. Member Self-Service App Home (MBR-01..08) — Strictly NO pricing / NO billing */
 interface MemberHomeProps {
   tenant: TenantRecord;
   branches: BranchRecord[];
   member: MemberRecord | undefined;
   todayVisitingBranchId?: number | null;
-  invoices: InvoiceRecord[];
   attendance: AttendanceRecordItem[];
   ptPurchases: PtPurchaseRecord[];
   ptSessions: PtSessionRecord[];
@@ -1049,14 +1048,13 @@ export function PortalMemberHomeView({
   branches,
   member,
   todayVisitingBranchId = null,
-  invoices,
   attendance,
   ptPurchases,
   ptSessions,
 }: MemberHomeProps) {
   if (!member) {
     return (
-      <div className="mainline-surface rounded-[16px] p-6 text-[14px] text-[#737373]">
+      <div className="liquid-glass-card rounded-[18px] p-6 text-[14px] text-[#737373]">
         No active member profile found for this tenant.
       </div>
     );
@@ -1068,15 +1066,18 @@ export function PortalMemberHomeView({
     ? branchNameById.get(todayVisitingBranchId) ?? null
     : null;
 
-  const memberInvoices = invoices.filter((i) => i.memberId === member.id);
-  const memberDues = memberInvoices.reduce((s, i) => s + i.balanceDueInr, 0);
+  const isPendingApproval = member.status === 'Pending Approval';
   const memberPt = ptPurchases.find((p) => p.memberId === member.id);
   const memberSessions = ptSessions.filter((s) => s.memberId === member.id);
   const memberAttendance = attendance.filter((a) => a.memberId === member.id);
+  const usedPtSessions = memberPt
+    ? Math.max(0, memberPt.totalSessions - memberPt.remainingSessions)
+    : 0;
 
   return (
     <div className="space-y-5">
-      <div className="mainline-featured-card rounded-[16px] p-6">
+      {/* Member Identity Card — Liquid Glass Featured */}
+      <div className="liquid-glass-featured rounded-[20px] p-6">
         <div className="flex items-center justify-between text-[12px] text-white/80">
           <span>
             {tenant.name} · Home branch: {homeBranchName}
@@ -1087,19 +1088,21 @@ export function PortalMemberHomeView({
           Welcome back, {member.fullName.split(' ')[0]}
         </h1>
         <p className="mt-1 text-[13px] text-white/85">
-          {member.planName} · Valid through {member.endDate} · {member.status}
+          {member.planName} ·{' '}
+          {isPendingApproval ? 'Awaiting approval' : `Valid through ${member.endDate}`} ·{' '}
+          {member.status}
         </p>
         <div className="mt-5 grid grid-cols-3 gap-2.5 border-t border-white/25 pt-4 tabular-nums">
           <div>
-            <p className="text-[11px] text-white/75">Balance due</p>
-            <p className="font-display text-[17px] font-semibold text-white">
-              {formatInr(memberDues)}
+            <p className="text-[11px] text-white/75">Membership</p>
+            <p className="font-display text-[16px] font-semibold text-white truncate">
+              {member.status}
             </p>
           </div>
           <div>
-            <p className="text-[11px] text-white/75">PT credits</p>
+            <p className="text-[11px] text-white/75">PT sessions left</p>
             <p className="font-display text-[17px] font-semibold text-white">
-              {memberPt ? memberPt.remainingSessions : 0} left
+              {memberPt ? `${memberPt.remainingSessions}/${memberPt.totalSessions}` : 'None'}
             </p>
           </div>
           <div>
@@ -1111,10 +1114,21 @@ export function PortalMemberHomeView({
         </div>
       </div>
 
+      {isPendingApproval && (
+        <div
+          role="status"
+          className="liquid-glass-card rounded-[16px] border border-amber-300/60 bg-amber-50/85 px-4 py-3.5 text-[13px] text-[#92400E]"
+        >
+          Your account is <strong className="font-semibold">Pending Approval</strong>. Please visit
+          the front desk or wait for our team to assign your branch, membership plan, and activate
+          your QR check-in pass.
+        </div>
+      )}
+
       {visitingBranchName && (
         <div
           role="status"
-          className="mainline-surface rounded-[14px] border border-[#2667FF]/30 bg-[#2667FF]/[0.05] px-4 py-3 text-[13px] text-[#0550AE]"
+          className="liquid-glass-card rounded-[16px] border border-[#2667FF]/30 bg-[#2667FF]/[0.06] px-4 py-3 text-[13px] text-[#0550AE]"
         >
           Checked in today at <strong className="font-semibold">{visitingBranchName}</strong> —
           same-day PT program access at {visitingBranchName} is active under your membership. Your
@@ -1122,35 +1136,136 @@ export function PortalMemberHomeView({
         </div>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
-        <section className="md:col-span-5 mainline-surface rounded-[16px] p-5 flex flex-col items-center text-center">
-          <p className="text-[12px] font-medium text-[#737373] mb-3">
-            Scan at any {tenant.name} studio front desk
-          </p>
-          <QrPass value={member.qrToken} label={member.fullName} size={160} />
-          <p className="mt-3 text-[12px] text-[#24292F]">
-            Home studio: {homeBranchName} · Goal: {member.goals}
+      {/* Separated Membership Card & PT Program Card (NO pricing anywhere) */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <section className="liquid-glass-card rounded-[18px] p-5 space-y-2.5">
+          <p className="text-[12px] font-medium text-[#737373]">Membership</p>
+          <h2 className="font-display text-[19px] font-semibold tracking-[-0.02em] text-black">
+            {member.planName}
+          </h2>
+          <div className="grid grid-cols-2 gap-3 pt-2 border-t border-black/[0.06] text-[13px] tabular-nums">
+            <div>
+              <p className="text-[11px] text-[#737373]">Status</p>
+              <p
+                className={`font-semibold ${
+                  member.status === 'Active'
+                    ? 'text-[#16A34A]'
+                    : member.status === 'Pending Approval'
+                      ? 'text-[#D97706]'
+                      : 'text-[#DC2626]'
+                }`}
+              >
+                {member.status}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] text-[#737373]">Validity</p>
+              <p className="font-medium text-black">
+                {isPendingApproval ? 'Pending assignment' : `${member.startDate} → ${member.endDate}`}
+              </p>
+            </div>
+          </div>
+          <p className="text-[12px] text-[#737373]">
+            Home studio: <strong className="font-medium text-[#24292F]">{homeBranchName}</strong> ·
+            Goal: {member.goals}
           </p>
         </section>
 
-        <section className="md:col-span-7 mainline-surface rounded-[16px] p-5 space-y-4">
+        <section className="liquid-glass-card rounded-[18px] p-5 space-y-2.5">
+          <p className="text-[12px] font-medium text-[#737373]">PT Program</p>
+          {memberPt ? (
+            <>
+              <h2 className="font-display text-[19px] font-semibold tracking-[-0.02em] text-black">
+                {memberPt.packageName}
+              </h2>
+              <p className="text-[13px] text-[#24292F]">
+                Coach: <strong className="font-semibold text-black">{memberPt.trainerName}</strong> ·
+                Valid till {memberPt.validUntil}
+              </p>
+              <div className="grid grid-cols-3 gap-2 pt-2 border-t border-black/[0.06] text-[13px] tabular-nums">
+                <div>
+                  <p className="text-[11px] text-[#737373]">Total</p>
+                  <p className="font-semibold text-black">{memberPt.totalSessions}</p>
+                </div>
+                <div>
+                  <p className="text-[11px] text-[#737373]">Used</p>
+                  <p className="font-semibold text-[#24292F]">{usedPtSessions}</p>
+                </div>
+                <div>
+                  <p className="text-[11px] text-[#737373]">Remaining</p>
+                  <p className="font-semibold text-[#2667FF]">{memberPt.remainingSessions}</p>
+                </div>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-black/[0.08] overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-[#2667FF]"
+                  style={{
+                    width: `${Math.round(
+                      (memberPt.remainingSessions / Math.max(1, memberPt.totalSessions)) * 100,
+                    )}%`,
+                  }}
+                />
+              </div>
+            </>
+          ) : (
+            <div className="pt-1">
+              <h2 className="font-display text-[17px] font-semibold text-black">
+                No active PT package
+              </h2>
+              <p className="mt-1 text-[13px] text-[#737373]">
+                Contact your club front desk or branch manager to enroll with a personal trainer.
+              </p>
+            </div>
+          )}
+        </section>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+        <section className="md:col-span-5 liquid-glass-card rounded-[18px] p-5 flex flex-col items-center text-center">
+          <p className="text-[12px] font-medium text-[#737373] mb-3">
+            {isPendingApproval
+              ? 'QR pass activates after front desk approval'
+              : `Scan at any ${tenant.name} studio front desk`}
+          </p>
+          <div className={isPendingApproval ? 'opacity-45 pointer-events-none select-none' : ''}>
+            <QrPass value={member.qrToken} label={member.fullName} size={160} />
+          </div>
+          <p className="mt-3 text-[12px] text-[#24292F]">
+            {member.fullName} · {member.memberCode}
+          </p>
+        </section>
+
+        <section className="md:col-span-7 liquid-glass-card rounded-[18px] p-5 space-y-4">
           <h2 className="font-display text-[17px] font-semibold text-black">
-            Upcoming sessions &amp; training plan
+            PT session logs &amp; schedule
           </h2>
           {memberSessions.length === 0 ? (
-            <p className="text-[13px] text-[#737373]">No upcoming PT or consultation bookings.</p>
+            <p className="text-[13px] text-[#737373]">
+              No sessions logged yet. Your assigned trainer schedules and updates your PT sessions.
+            </p>
           ) : (
             <div className="divide-y divide-black/[0.06]">
-              {memberSessions.map((s) => (
+              {memberSessions.slice(0, 6).map((s) => (
                 <div key={s.id} className="py-3">
-                  <div className="flex items-center justify-between text-[13px]">
+                  <div className="flex items-center justify-between gap-2 text-[13px]">
                     <span className="font-medium text-black">
                       {s.sessionType} · {s.trainerName} · {branchNameById.get(s.branchId) ?? homeBranchName}
                     </span>
-                    <span className="font-mono text-[12px] text-[#0550AE] tabular-nums">
-                      {s.scheduledDate} · {s.startTime}
+                    <span
+                      className={`text-[12px] font-semibold shrink-0 ${
+                        s.status === 'Completed'
+                          ? 'text-[#16A34A]'
+                          : s.status === 'Scheduled'
+                            ? 'text-[#2667FF]'
+                            : 'text-[#737373]'
+                      }`}
+                    >
+                      {s.status}
                     </span>
                   </div>
+                  <p className="font-mono text-[11px] text-[#0550AE] tabular-nums mt-0.5">
+                    {s.scheduledDate} · {s.startTime}–{s.endTime}
+                  </p>
                   {s.notes && <p className="text-[12px] text-[#737373] mt-1">{s.notes}</p>}
                 </div>
               ))}
@@ -1187,4 +1302,5 @@ export function PortalMemberHomeView({
     </div>
   );
 }
+
 

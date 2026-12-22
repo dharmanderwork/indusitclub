@@ -1,4 +1,5 @@
-import { and, count, desc, eq, isNull } from 'drizzle-orm';
+import crypto from 'node:crypto';
+import { and, count, desc, eq, isNull, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   assessments,
@@ -28,9 +29,16 @@ import {
   parseClientSelector,
 } from '../lib/client-config.ts';
 import {
+  hashPassword,
+  isValidEmail,
+  normalizeEmail,
+  validatePassword,
+} from '../lib/auth-crypto.ts';
+import {
   applyPaymentOrRefund,
   calculateGstInvoice,
   calculateMembershipEndDate,
+  canApprovePendingMember,
   canAssignTargetRole,
   deductPtSession,
   evaluateBranchDeletion,
@@ -39,6 +47,8 @@ import {
   formatInvoiceNumber,
   hasBookingConflict,
   isBranchOwnershipAllowed,
+  isWebsiteSignupMember,
+  resolveMemberRegistrationStatus,
   resolveStaffOnboardingDecision,
   ROLE_META,
 } from '../../lib/gym-rules';
@@ -216,12 +226,6 @@ export async function ensureMemberProfileForAuthUser(params: {
     .where(eq(branches.tenantId, params.tenantId))
     .orderBy(branches.id)
     .limit(1);
-  const [plan] = await db
-    .select()
-    .from(membershipPlans)
-    .where(eq(membershipPlans.tenantId, params.tenantId))
-    .orderBy(membershipPlans.priceInr)
-    .limit(1);
 
   if (!tenant || !branch) return null;
 
@@ -232,7 +236,6 @@ export async function ensureMemberProfileForAuthUser(params: {
   const prefix = tenant.invoicePrefix.split('/')[0] || 'IFC';
   const memberCode = `${prefix}-${1001 + tenantMembers.length}`;
   const startDate = new Date().toISOString().slice(0, 10);
-  const endDate = calculateMembershipEndDate(startDate, 7, 0);
 
   const [created] = await db
     .insert(members)
@@ -247,11 +250,11 @@ export async function ensureMemberProfileForAuthUser(params: {
       email: normalizedEmail,
       address: branch.city,
       emergencyContact: '',
-      status: 'Active',
-      planId: plan?.id ?? null,
-      planName: '7-Day Club Guest Pass',
+      status: 'Pending Approval',
+      planId: null,
+      planName: 'Pending Assignment',
       startDate,
-      endDate,
+      endDate: startDate,
       frozenDays: 0,
       goals: 'Strength & General Fitness',
       healthNotes: 'Self-registered via website member portal',
@@ -477,7 +480,7 @@ export async function getWorkspaceBundle(
     const assignedBranchId = options?.branchId ?? null;
     let scopedUsers: StaffUserRecord[] | undefined = undefined;
 
-    // Strict member privacy scoping: authenticated members only receive their own records
+    // Strict member privacy scoping: authenticated members only receive their own records (NO pricing/billing)
     if (role === 'member' && options?.memberEmail) {
       const normalized = options.memberEmail.trim().toLowerCase();
       const ownMember = tenantMembers.find(
@@ -486,8 +489,6 @@ export async function getWorkspaceBundle(
       if (ownMember) {
         const isPtClient = tenantPurchases.some((p) => p.memberId === ownMember.id);
         scopedMembers = [ownMember];
-        scopedInvoices = tenantInvoices.filter((i) => i.memberId === ownMember.id);
-        scopedPayments = tenantPayments.filter((p) => p.memberId === ownMember.id);
         scopedAttendance = tenantAttendance.filter((a) => a.memberId === ownMember.id);
         scopedPurchases = tenantPurchases.filter((p) => p.memberId === ownMember.id);
         scopedSessions = tenantSessions.filter((s) => s.memberId === ownMember.id);
@@ -501,8 +502,6 @@ export async function getWorkspaceBundle(
         scopedSnapshots = scopedSnapshots.filter((s) => s.memberId === ownMember.id);
       } else {
         scopedMembers = [];
-        scopedInvoices = [];
-        scopedPayments = [];
         scopedAttendance = [];
         scopedPurchases = [];
         scopedSessions = [];
@@ -511,11 +510,17 @@ export async function getWorkspaceBundle(
         scopedParqReviews = [];
         scopedSnapshots = [];
       }
+      scopedInvoices = [];
+      scopedPayments = [];
       scopedLeads = [];
       scopedAudit = [];
     } else if (role === 'front_desk') {
       // Front Desk sees PAR-Q clearance status only; sensitive health answers, notes, and fitness test details are redacted.
-      scopedMembers = tenantMembers.map((m) => ({ ...m, healthNotes: '' }));
+      // Keep website self-signup tag readable inside approval workflow via planName='Pending Assignment' without leaking medical notes.
+      scopedMembers = tenantMembers.map((m) => ({
+        ...m,
+        healthNotes: isWebsiteSignupMember(m) ? 'Self-registered via website member portal' : '',
+      }));
       if (assignedBranchId) {
         scopedInvoices = tenantInvoices.filter((i) => i.branchId === assignedBranchId);
         scopedPayments = tenantPayments.filter((p) => p.branchId === assignedBranchId);
@@ -551,6 +556,37 @@ export async function getWorkspaceBundle(
         scopedLeads = tenantLeads.filter((l) => l.branchId === assignedBranchId);
       }
       if (role === 'trainer' || role === 'consultant') {
+        if (role === 'trainer' && options?.memberEmail) {
+          const userMatch = tenantUsers.find(
+            (u) => u.email.trim().toLowerCase() === options.memberEmail?.trim().toLowerCase(),
+          );
+          const matchedTrainer = userMatch
+            ? tenantTrainers.find(
+                (t) => t.fullName.trim().toLowerCase() === userMatch.name.trim().toLowerCase(),
+              )
+            : undefined;
+          if (matchedTrainer) {
+            const assignedIds = new Set(
+              scopedMembers
+                .filter((m) => m.assignedTrainerId === matchedTrainer.id)
+                .map((m) => m.id),
+            );
+            for (const p of scopedPurchases) {
+              if (p.trainerId === matchedTrainer.id) assignedIds.add(p.memberId);
+            }
+            scopedMembers = scopedMembers.filter((m) => assignedIds.has(m.id));
+            scopedPurchases = scopedPurchases.filter(
+              (p) => p.trainerId === matchedTrainer.id || assignedIds.has(p.memberId),
+            );
+            scopedSessions = scopedSessions.filter(
+              (s) => s.trainerId === matchedTrainer.id || assignedIds.has(s.memberId),
+            );
+            scopedAssessments = scopedAssessments.filter((a) => assignedIds.has(a.memberId));
+            scopedParqResponses = scopedParqResponses.filter((r) => assignedIds.has(r.memberId));
+            scopedParqReviews = scopedParqReviews.filter((r) => assignedIds.has(r.memberId));
+            scopedSnapshots = scopedSnapshots.filter((s) => assignedIds.has(s.memberId));
+          }
+        }
         scopedInvoices = [];
         scopedPayments = [];
         scopedLeads = [];
@@ -576,6 +612,7 @@ export async function getWorkspaceBundle(
     }
 
     const canSeeCommission = !roleMeta || roleMeta.canViewCommission;
+    const hidePricing = role === 'member' || role === 'trainer' || role === 'consultant';
     let relevantTrainers = tenantTrainers;
     if (role === 'member') {
       relevantTrainers = tenantTrainers.filter((t) => t.isActive);
@@ -586,15 +623,23 @@ export async function getWorkspaceBundle(
     } else if ((role === 'branch_manager' || role === 'front_desk') && assignedBranchId) {
       relevantTrainers = tenantTrainers.filter((t) => t.branchId === assignedBranchId);
     }
-    const maskedTrainers = canSeeCommission
-      ? relevantTrainers
-      : relevantTrainers.map((t) => ({ ...t, commissionPct: 0 }));
+    const maskedTrainers = relevantTrainers.map((t) => ({
+      ...t,
+      commissionPct: canSeeCommission ? t.commissionPct : 0,
+      consultationFeeInr: hidePricing ? 0 : t.consultationFeeInr,
+    }));
+    const maskedPlans = hidePricing
+      ? tenantPlans.map((p) => ({ ...p, priceInr: 0, joiningFeeInr: 0 }))
+      : tenantPlans;
+    const maskedPackages = hidePricing
+      ? tenantPackages.map((p) => ({ ...p, priceInr: 0 }))
+      : tenantPackages;
 
     return {
       tenants: canSwitchTenants ? allTenants : [targetTenant],
       activeTenantId: tid,
       branches: tenantBranches,
-      plans: tenantPlans,
+      plans: maskedPlans,
       trainers: maskedTrainers,
       members: scopedMembers,
       invoices: scopedInvoices.map((inv) => ({
@@ -610,7 +655,7 @@ export async function getWorkspaceBundle(
         checkInAt: a.checkInAt.toISOString(),
         checkOutAt: a.checkOutAt ? a.checkOutAt.toISOString() : null,
       })),
-      ptPackages: tenantPackages,
+      ptPackages: maskedPackages,
       ptPurchases: scopedPurchases,
       ptSessions: scopedSessions,
       leads: scopedLeads.map((l) => ({
@@ -660,19 +705,28 @@ export async function executeWorkspaceMutation(
         }
         const fullName = String(payload.fullName ?? '').trim();
         const phone = String(payload.phone ?? '').trim();
-        const email = String(payload.email ?? '').trim();
+        const email = normalizeEmail(String(payload.email ?? ''));
+        const password = String(payload.password ?? '');
         const branchId = Number(payload.branchId);
         if (!assertBranch(branchId)) {
           return { ok: false, error: 'Forbidden: You can only register members in your assigned branch.' };
         }
         const planId = Number(payload.planId);
+        const assignedTrainerId = payload.assignedTrainerId ? Number(payload.assignedTrainerId) : null;
+        const ptPackageId = payload.ptPackageId ? Number(payload.ptPackageId) : null;
         const discountInr = Math.max(0, Number(payload.discountInr ?? 0));
         const paymentMode = String(payload.paymentMode ?? 'UPI');
         const paidNowInput = Number(payload.paidNowInr ?? -1);
         const startDate = String(payload.startDate ?? new Date().toISOString().slice(0, 10));
 
-        if (!fullName || !phone || !email) {
-          return { ok: false, error: 'Name, phone, and email are required.' };
+        if (!fullName || !phone || !isValidEmail(email)) {
+          return { ok: false, error: 'Name, phone, and a valid email address are required.' };
+        }
+        if (password) {
+          const passCheck = validatePassword(password);
+          if (!passCheck.ok) {
+            return { ok: false, error: passCheck.error ?? 'Invalid portal password.' };
+          }
         }
 
         const [plan] = await db
@@ -689,6 +743,27 @@ export async function executeWorkspaceMutation(
           return { ok: false, error: 'Valid branch and membership plan are required.' };
         }
 
+        let validTrainer: typeof trainers.$inferSelect | null = null;
+        if (assignedTrainerId) {
+          const [t] = await db
+            .select()
+            .from(trainers)
+            .where(and(eq(trainers.id, assignedTrainerId), eq(trainers.tenantId, tenantId)))
+            .limit(1);
+          if (t && t.isActive) validTrainer = t;
+        }
+
+        let validPtPackage: typeof ptPackages.$inferSelect | null = null;
+        if (ptPackageId) {
+          const [pkg] = await db
+            .select()
+            .from(ptPackages)
+            .where(and(eq(ptPackages.id, ptPackageId), eq(ptPackages.tenantId, tenantId)))
+            .limit(1);
+          if (pkg) validPtPackage = pkg;
+        }
+
+        const initialStatus = resolveMemberRegistrationStatus(actorRole);
         const existingMembers = await db
           .select({ id: members.id })
           .from(members)
@@ -711,19 +786,67 @@ export async function executeWorkspaceMutation(
             email,
             address: String(payload.address ?? branch.city),
             emergencyContact: String(payload.emergencyContact ?? ''),
-            status: 'Active',
+            status: initialStatus,
             planId: plan.id,
             planName: plan.name,
             startDate,
             endDate,
             frozenDays: 0,
+            assignedTrainerId: validTrainer?.id ?? null,
             goals: String(payload.goals ?? 'General Fitness'),
             healthNotes: String(payload.healthNotes ?? ''),
           })
           .returning();
 
+        // Create or link portal login account if a password was supplied
+        if (password) {
+          const passwordHash = hashPassword(password);
+          const [existingUser] = await db
+            .select({ id: users.id, role: users.role })
+            .from(users)
+            .where(eq(users.email, email))
+            .limit(1);
+          if (!existingUser) {
+            await db.insert(users).values({
+              uid: `local:${crypto.randomUUID()}`,
+              tenantId,
+              branchId: branch.id,
+              name: fullName,
+              email,
+              phone,
+              role: 'member',
+              passwordHash,
+            });
+          } else if (existingUser.role === 'member') {
+            await db
+              .update(users)
+              .set({ name: fullName, phone, branchId: branch.id, passwordHash })
+              .where(eq(users.id, existingUser.id));
+          }
+        }
+
+        if (validPtPackage && validTrainer) {
+          const validUntil = calculateMembershipEndDate(startDate, validPtPackage.validityDays, 0);
+          await db.insert(ptPurchases).values({
+            tenantId,
+            branchId: branch.id,
+            memberId: createdMember.id,
+            memberName: createdMember.fullName,
+            packageId: validPtPackage.id,
+            packageName: validPtPackage.name,
+            trainerId: validTrainer.id,
+            trainerName: validTrainer.fullName,
+            totalSessions: validPtPackage.sessionsCount,
+            remainingSessions: validPtPackage.sessionsCount,
+            validUntil,
+            status: initialStatus === 'Active' ? 'Active' : 'Pending',
+          });
+        }
+
+        const subtotalInr =
+          plan.priceInr + plan.joiningFeeInr + (validPtPackage ? validPtPackage.priceInr : 0);
         const gst = calculateGstInvoice({
-          subtotalInr: plan.priceInr + plan.joiningFeeInr,
+          subtotalInr,
           discountInr,
           gstRate: tenant.gstRate,
         });
@@ -748,9 +871,11 @@ export async function executeWorkspaceMutation(
             memberId: createdMember.id,
             memberName: createdMember.fullName,
             invoiceNumber,
-            description: `${plan.name} (${plan.durationDays} Days)`,
+            description: validPtPackage
+              ? `${plan.name} + ${validPtPackage.name}`
+              : `${plan.name} (${plan.durationDays} Days)`,
             category: 'Membership',
-            subtotalInr: plan.priceInr + plan.joiningFeeInr,
+            subtotalInr,
             discountInr,
             gstRate: tenant.gstRate,
             gstAmountInr: gst.gstAmountInr,
@@ -781,13 +906,230 @@ export async function executeWorkspaceMutation(
           tenantId,
           actorEmail: actor.email,
           actorRole: actor.role,
-          action: 'MEMBER_REGISTERED',
+          action: initialStatus === 'Active' ? 'MEMBER_REGISTERED' : 'MEMBER_PENDING_APPROVAL',
           entityType: 'Member',
           entityId: memberCode,
-          details: `Registered ${fullName} on ${plan.name} (${invoiceNumber}, ₹${gst.totalInr}).`,
+          details: `Registered ${fullName} on ${plan.name} (${initialStatus}, ${invoiceNumber}).`,
         });
 
-        return { ok: true, member: createdMember, invoice: createdInvoice };
+        return {
+          ok: true,
+          member: createdMember,
+          invoice: createdInvoice,
+          warning:
+            initialStatus === 'Pending Approval'
+              ? 'Member submitted as Pending Approval. A Branch Manager or Admin must activate this membership.'
+              : '',
+        };
+      }
+
+      case 'approve_member': {
+        const memberId = Number(payload.memberId);
+        const [member] = await db
+          .select()
+          .from(members)
+          .where(and(eq(members.id, memberId), eq(members.tenantId, tenantId)))
+          .limit(1);
+        if (!member) return { ok: false, error: 'Member not found.' };
+
+        const isWebsiteSignup = isWebsiteSignupMember(member);
+        const approvalCheck = canApprovePendingMember({ actorRole, isWebsiteSignup });
+        if (!approvalCheck.ok) {
+          return { ok: false, error: approvalCheck.error };
+        }
+        if (!isWebsiteSignup && !assertBranch(member.branchId)) {
+          return { ok: false, error: 'Forbidden: Member belongs to another branch.' };
+        }
+
+        const requestedBranchId = Number(payload.branchId || member.branchId);
+        const effectiveBranchId =
+          actorMeta.isBranchLocked && actorBranchId ? actorBranchId : requestedBranchId;
+        const [branch] = await db
+          .select()
+          .from(branches)
+          .where(and(eq(branches.id, effectiveBranchId), eq(branches.tenantId, tenantId)))
+          .limit(1);
+        if (!branch) return { ok: false, error: 'Valid branch is required.' };
+
+        const requestedPlanId = Number(payload.planId || member.planId);
+        const [plan] = await db
+          .select()
+          .from(membershipPlans)
+          .where(and(eq(membershipPlans.id, requestedPlanId), eq(membershipPlans.tenantId, tenantId)))
+          .limit(1);
+        if (!plan) return { ok: false, error: 'Please select a membership plan to approve.' };
+
+        const phone = String(payload.phone ?? member.phone).trim() || member.phone;
+        const gender = String(payload.gender ?? member.gender).trim() || member.gender;
+        const goals = String(payload.goals ?? member.goals).trim() || member.goals;
+        const assignedTrainerId =
+          payload.assignedTrainerId === '' || payload.assignedTrainerId === undefined
+            ? member.assignedTrainerId
+            : Number(payload.assignedTrainerId) || null;
+        const ptPackageId = payload.ptPackageId ? Number(payload.ptPackageId) : null;
+        const startDate = new Date().toISOString().slice(0, 10);
+        const endDate = calculateMembershipEndDate(startDate, plan.durationDays, 0);
+
+        let validTrainer: typeof trainers.$inferSelect | null = null;
+        if (assignedTrainerId) {
+          const [t] = await db
+            .select()
+            .from(trainers)
+            .where(and(eq(trainers.id, assignedTrainerId), eq(trainers.tenantId, tenantId)))
+            .limit(1);
+          if (t && t.isActive) validTrainer = t;
+        }
+        let validPtPackage: typeof ptPackages.$inferSelect | null = null;
+        if (ptPackageId) {
+          const [pkg] = await db
+            .select()
+            .from(ptPackages)
+            .where(and(eq(ptPackages.id, ptPackageId), eq(ptPackages.tenantId, tenantId)))
+            .limit(1);
+          if (pkg) validPtPackage = pkg;
+        }
+
+        const [updated] = await db
+          .update(members)
+          .set({
+            branchId: branch.id,
+            phone,
+            gender,
+            goals,
+            planId: plan.id,
+            planName: plan.name,
+            startDate,
+            endDate,
+            assignedTrainerId: validTrainer?.id ?? null,
+            status: 'Active',
+            qrToken: `${tenant.slug.toUpperCase()}:${member.memberCode}:${branch.code}`,
+            healthNotes: isWebsiteSignup ? '' : member.healthNotes,
+          })
+          .where(and(eq(members.id, member.id), eq(members.tenantId, tenantId)))
+          .returning();
+
+        // Keep user login branch synchronized with approved home branch
+        await db
+          .update(users)
+          .set({ branchId: branch.id, phone })
+          .where(
+            and(
+              eq(users.tenantId, tenantId),
+              sql`LOWER(${users.email}) = LOWER(${member.email})`,
+            ),
+          );
+
+        if (validPtPackage && validTrainer) {
+          const validUntil = calculateMembershipEndDate(startDate, validPtPackage.validityDays, 0);
+          await db.insert(ptPurchases).values({
+            tenantId,
+            branchId: branch.id,
+            memberId: member.id,
+            memberName: member.fullName,
+            packageId: validPtPackage.id,
+            packageName: validPtPackage.name,
+            trainerId: validTrainer.id,
+            trainerName: validTrainer.fullName,
+            totalSessions: validPtPackage.sessionsCount,
+            remainingSessions: validPtPackage.sessionsCount,
+            validUntil,
+            status: 'Active',
+          });
+        } else {
+          await db
+            .update(ptPurchases)
+            .set({ status: 'Active', branchId: branch.id })
+            .where(and(eq(ptPurchases.tenantId, tenantId), eq(ptPurchases.memberId, member.id)));
+        }
+
+        // Issue invoice & optional initial payment if none exists yet (e.g. website signup)
+        const existingMemberInvoices = await db
+          .select({ id: invoices.id })
+          .from(invoices)
+          .where(
+            and(
+              eq(invoices.tenantId, tenantId),
+              eq(invoices.memberId, member.id),
+              isNull(invoices.deletedAt),
+            ),
+          )
+          .limit(1);
+
+        if (existingMemberInvoices.length === 0) {
+          const discountInr = Math.max(0, Number(payload.discountInr ?? 0));
+          const paymentMode = String(payload.paymentMode ?? 'UPI');
+          const paidNowInput = Number(payload.paidNowInr ?? -1);
+          const subtotalInr =
+            plan.priceInr + plan.joiningFeeInr + (validPtPackage ? validPtPackage.priceInr : 0);
+          const gst = calculateGstInvoice({
+            subtotalInr,
+            discountInr,
+            gstRate: tenant.gstRate,
+          });
+          const existingInvoices = await db
+            .select({ id: invoices.id })
+            .from(invoices)
+            .where(eq(invoices.tenantId, tenantId));
+          const invoiceNumber = formatInvoiceNumber(
+            tenant.invoicePrefix,
+            existingInvoices.length + 1,
+          );
+          const paidInr =
+            paidNowInput >= 0 ? Math.min(gst.totalInr, Math.round(paidNowInput)) : 0;
+          const balanceDueInr = Math.max(0, gst.totalInr - paidInr);
+          const invStatus = balanceDueInr === 0 ? 'Paid' : paidInr > 0 ? 'Partial' : 'Unpaid';
+
+          const [createdInvoice] = await db
+            .insert(invoices)
+            .values({
+              tenantId,
+              branchId: branch.id,
+              memberId: member.id,
+              memberName: member.fullName,
+              invoiceNumber,
+              description: validPtPackage
+                ? `${plan.name} + ${validPtPackage.name}`
+                : `${plan.name} (${plan.durationDays} Days)`,
+              category: 'Membership',
+              subtotalInr,
+              discountInr,
+              gstRate: tenant.gstRate,
+              gstAmountInr: gst.gstAmountInr,
+              totalInr: gst.totalInr,
+              paidInr,
+              balanceDueInr,
+              status: invStatus,
+              dueDate: startDate,
+            })
+            .returning();
+
+          if (paidInr > 0) {
+            await db.insert(payments).values({
+              tenantId,
+              branchId: branch.id,
+              invoiceId: createdInvoice.id,
+              memberId: member.id,
+              amountInr: paidInr,
+              paymentMode,
+              referenceNo: `${paymentMode.toUpperCase().slice(0, 3)}-${Date.now().toString().slice(-6)}`,
+              type: 'Payment',
+              reason: 'Approval settlement payment',
+              approvedBy: actor.email,
+            });
+          }
+        }
+
+        await db.insert(auditLogs).values({
+          tenantId,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'MEMBER_APPROVED',
+          entityType: 'Member',
+          entityId: member.memberCode,
+          details: `Approved ${isWebsiteSignup ? 'website signup' : 'desk registration'} for ${member.fullName} on ${plan.name} (${branch.name}).`,
+        });
+
+        return { ok: true, member: updated };
       }
 
       case 'freeze_or_renew_member': {
@@ -1397,6 +1739,8 @@ export async function executeWorkspaceMutation(
         }
 
         const fullName = String(payload.fullName ?? '').trim();
+        const email = normalizeEmail(String(payload.email ?? ''));
+        const password = String(payload.password ?? '');
         const roleTypeRaw = String(payload.roleType ?? 'Trainer').trim();
         const roleType = roleTypeRaw === 'Consultant' ? 'Consultant' : 'Trainer';
         const speciality = String(payload.speciality ?? '').trim();
@@ -1412,6 +1756,18 @@ export async function executeWorkspaceMutation(
 
         if (!fullName || !speciality) {
           return { ok: false, error: 'Full name and speciality are required.' };
+        }
+        if (email && !isValidEmail(email)) {
+          return { ok: false, error: 'Please enter a valid login email address.' };
+        }
+        if (password) {
+          const passCheck = validatePassword(password);
+          if (!passCheck.ok) {
+            return { ok: false, error: passCheck.error ?? 'Invalid portal password.' };
+          }
+          if (!email) {
+            return { ok: false, error: 'Login email is required when setting a portal password.' };
+          }
         }
 
         const [targetBranch] = await db
@@ -1444,6 +1800,33 @@ export async function executeWorkspaceMutation(
             isActive: decision.isActive,
           })
           .returning();
+
+        // Create/link portal login user when email + password provided
+        if (email && password) {
+          const passwordHash = hashPassword(password);
+          const targetRole: UserRole = roleType === 'Consultant' ? 'consultant' : 'trainer';
+          const [existingUser] = await db
+            .select({ id: users.id, role: users.role })
+            .from(users)
+            .where(eq(users.email, email))
+            .limit(1);
+          if (!existingUser) {
+            await db.insert(users).values({
+              uid: `local:${crypto.randomUUID()}`,
+              tenantId,
+              branchId: targetBranch.id,
+              name: fullName,
+              email,
+              role: targetRole,
+              passwordHash,
+            });
+          } else if (existingUser.role === 'trainer' || existingUser.role === 'consultant' || existingUser.role === 'member') {
+            await db
+              .update(users)
+              .set({ name: fullName, branchId: targetBranch.id, role: targetRole, passwordHash })
+              .where(eq(users.id, existingUser.id));
+          }
+        }
 
         await db.insert(auditLogs).values({
           tenantId,

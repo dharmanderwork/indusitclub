@@ -20,15 +20,27 @@ import type {
   MemberRecord,
   MembershipPlanRecord,
   PaymentRecord,
+  PtPackageRecord,
   TenantRecord,
+  TrainerRecord,
+  UserRole,
 } from '@/lib/types';
-import { calculateGstInvoice, formatInr } from '@/lib/gym-rules';
+import {
+  calculateGstInvoice,
+  canApprovePendingMember,
+  formatInr,
+  isWebsiteSignupMember,
+  resolveMemberRegistrationStatus,
+} from '@/lib/gym-rules';
 import { QrPass } from './QrPass';
 
 interface MembersViewProps {
+  actorRole?: UserRole;
   tenant: TenantRecord;
   branches: BranchRecord[];
   plans: MembershipPlanRecord[];
+  trainers?: TrainerRecord[];
+  ptPackages?: PtPackageRecord[];
   members: MemberRecord[];
   leads: LeadRecord[];
   invoices: InvoiceRecord[];
@@ -39,8 +51,11 @@ interface MembersViewProps {
   canViewLeads?: boolean;
   canExportData?: boolean;
   canViewBillingSummary?: boolean;
+  canApproveWebsiteMember?: boolean;
+  canApproveDeskMember?: boolean;
   onOpenAssessments?: (memberId: number) => void;
-  onRegisterMember: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
+  onRegisterMember: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string; warning?: string }>;
+  onApproveMember?: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string; warning?: string }>;
   onFreezeOrRenew: (payload: {
     memberId: number;
     mode: 'freeze' | 'renew';
@@ -50,9 +65,12 @@ interface MembersViewProps {
 }
 
 export function PortalMembersView({
+  actorRole = 'gym_owner',
   tenant,
   branches,
   plans,
+  trainers = [],
+  ptPackages = [],
   members,
   leads,
   invoices,
@@ -63,23 +81,31 @@ export function PortalMembersView({
   canViewLeads = true,
   canExportData = true,
   canViewBillingSummary = true,
+  canApproveWebsiteMember = false,
+  canApproveDeskMember = false,
   onOpenAssessments,
   onRegisterMember,
+  onApproveMember,
   onFreezeOrRenew,
 }: MembersViewProps) {
-  const [tab, setTab] = useState<'members' | 'leads'>('members');
+  const [tab, setTab] = useState<'members' | 'approvals' | 'leads'>('members');
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('All');
   const [showRegister, setShowRegister] = useState(false);
   const [selectedMember, setSelectedMember] = useState<MemberRecord | null>(null);
+  const [approvingMember, setApprovingMember] = useState<MemberRecord | null>(null);
+  const [noticeMsg, setNoticeMsg] = useState('');
 
   // Register form state
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [gender, setGender] = useState('Male');
   const [branchId, setBranchId] = useState<number>(branches[0]?.id ?? 1);
   const [planId, setPlanId] = useState<number>(plans[1]?.id ?? plans[0]?.id ?? 1);
+  const [assignedTrainerId, setAssignedTrainerId] = useState<string>('');
+  const [ptPackageId, setPtPackageId] = useState<string>('');
   const [discountInr, setDiscountInr] = useState(0);
   const [paymentMode, setPaymentMode] = useState('UPI');
   const [partialAmount, setPartialAmount] = useState('');
@@ -88,16 +114,36 @@ export function PortalMembersView({
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  // Approve modal state
+  const [approveBranchId, setApproveBranchId] = useState<number>(branches[0]?.id ?? 1);
+  const [approvePlanId, setApprovePlanId] = useState<number>(plans[0]?.id ?? 1);
+  const [approveTrainerId, setApproveTrainerId] = useState<string>('');
+  const [approvePtPackageId, setApprovePtPackageId] = useState<string>('');
+  const [approvePhone, setApprovePhone] = useState('');
+  const [approvePaidNow, setApprovePaidNow] = useState('');
+  const [approveMode, setApproveMode] = useState('UPI');
+  const [approveError, setApproveError] = useState('');
+  const [approveBusy, setApproveBusy] = useState(false);
+
   // Freeze / Renew state
   const [freezeDays, setFreezeDays] = useState(14);
   const [freezeReason, setFreezeReason] = useState('');
   const [memberActionMsg, setMemberActionMsg] = useState('');
 
+  const isDeskRegistration = resolveMemberRegistrationStatus(actorRole) === 'Pending Approval';
+  const activeTrainers = useMemo(() => trainers.filter((t) => t.isActive && t.roleType === 'Trainer'), [trainers]);
+  const pendingMembers = useMemo(
+    () => members.filter((m) => m.status === 'Pending Approval'),
+    [members],
+  );
+  const showApprovalsTab = canApproveWebsiteMember || canApproveDeskMember || pendingMembers.length > 0;
+
   const branchMap = useMemo(() => new Map(branches.map((b) => [b.id, b.name])), [branches]);
   const selectedPlan = plans.find((p) => p.id === planId) ?? plans[0];
+  const selectedPtPkg = ptPackages.find((p) => String(p.id) === ptPackageId);
   const liveGst = selectedPlan
     ? calculateGstInvoice({
-        subtotalInr: selectedPlan.priceInr + selectedPlan.joiningFeeInr,
+        subtotalInr: selectedPlan.priceInr + selectedPlan.joiningFeeInr + (selectedPtPkg?.priceInr ?? 0),
         discountInr,
         gstRate: tenant.gstRate,
       })
@@ -144,8 +190,13 @@ export function PortalMembersView({
   async function handleRegisterSubmit(e: React.FormEvent) {
     e.preventDefault();
     setFormError('');
+    setNoticeMsg('');
     if (!fullName.trim() || !phone.trim() || !email.trim()) {
       setFormError('Full name, phone number, and email are required.');
+      return;
+    }
+    if (password && password.length < 8) {
+      setFormError('Portal password must be at least 8 characters.');
       return;
     }
     setSubmitting(true);
@@ -156,9 +207,12 @@ export function PortalMembersView({
         fullName: fullName.trim(),
         phone: phone.trim(),
         email: email.trim(),
+        password: password || undefined,
         gender,
         branchId,
         planId,
+        assignedTrainerId: assignedTrainerId ? Number(assignedTrainerId) : null,
+        ptPackageId: ptPackageId ? Number(ptPackageId) : null,
         discountInr,
         paymentMode,
         paidNowInr,
@@ -172,12 +226,56 @@ export function PortalMembersView({
         setFullName('');
         setPhone('');
         setEmail('');
+        setPassword('');
+        setAssignedTrainerId('');
+        setPtPackageId('');
         setDiscountInr(0);
         setPartialAmount('');
         setHealthNotes('');
+        if (res.warning) {
+          setNoticeMsg(res.warning);
+        } else {
+          setNoticeMsg('Member registered and activated.');
+        }
       }
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  function openApproveModal(m: MemberRecord) {
+    setApprovingMember(m);
+    setApproveBranchId(m.branchId || branches[0]?.id || 1);
+    setApprovePlanId(m.planId || plans[0]?.id || 1);
+    setApproveTrainerId(m.assignedTrainerId ? String(m.assignedTrainerId) : '');
+    setApprovePtPackageId('');
+    setApprovePhone(m.phone);
+    setApprovePaidNow('');
+    setApproveMode('UPI');
+    setApproveError('');
+  }
+
+  async function handleApproveSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!approvingMember || !onApproveMember) return;
+    setApproveBusy(true);
+    setApproveError('');
+    const res = await onApproveMember({
+      memberId: approvingMember.id,
+      branchId: approveBranchId,
+      planId: approvePlanId,
+      assignedTrainerId: approveTrainerId ? Number(approveTrainerId) : null,
+      ptPackageId: approvePtPackageId ? Number(approvePtPackageId) : null,
+      phone: approvePhone.trim() || approvingMember.phone,
+      paymentMode: approveMode,
+      paidNowInr: approvePaidNow.trim() === '' ? -1 : Math.max(0, Number(approvePaidNow)),
+    });
+    setApproveBusy(false);
+    if (!res.ok) {
+      setApproveError(res.error ?? 'Could not approve membership.');
+    } else {
+      setNoticeMsg(`Approved and activated ${approvingMember.fullName}.`);
+      setApprovingMember(null);
     }
   }
 
@@ -218,9 +316,25 @@ export function PortalMembersView({
         </div>
       </div>
 
+      {noticeMsg && (
+        <div
+          role="status"
+          className="liquid-glass-card rounded-[12px] border border-emerald-200 bg-emerald-50/90 px-4 py-2.5 text-[13px] font-medium text-[#166534] flex items-center justify-between gap-2"
+        >
+          <span>{noticeMsg}</span>
+          <button
+            type="button"
+            onClick={() => setNoticeMsg('')}
+            className="text-[12px] underline shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Tab & Filter Bar */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="inline-flex items-center gap-1 rounded-[12px] bg-[#F4F4F5] p-1 self-start">
+        <div className="inline-flex flex-wrap items-center gap-1 rounded-[12px] bg-[#F4F4F5] p-1 self-start">
           <button
             type="button"
             onClick={() => setTab('members')}
@@ -230,6 +344,17 @@ export function PortalMembersView({
           >
             Members ({members.length})
           </button>
+          {showApprovalsTab && (
+            <button
+              type="button"
+              onClick={() => setTab('approvals')}
+              className={`rounded-[8px] px-3.5 py-1.5 text-[13px] font-medium transition-colors duration-150 ${
+                tab === 'approvals' ? 'bg-white text-black shadow-xs' : 'text-[#D97706] hover:text-black'
+              }`}
+            >
+              Pending approvals ({pendingMembers.length})
+            </button>
+          )}
           {canViewLeads && (
             <button
               type="button"
@@ -256,8 +381,8 @@ export function PortalMembersView({
                 className="w-full h-10 rounded-[12px] border border-black/15 bg-white pl-9 pr-3 text-[13px] text-black focus:border-[#2667FF] focus:outline-none"
               />
             </div>
-            <div className="inline-flex items-center gap-1 rounded-[12px] bg-[#F4F4F5] p-1">
-              {['All', 'Active', 'Frozen', 'Expired'].map((st) => (
+            <div className="inline-flex flex-wrap items-center gap-1 rounded-[12px] bg-[#F4F4F5] p-1">
+              {['All', 'Active', 'Pending Approval', 'Frozen', 'Expired'].map((st) => (
                 <button
                   key={st}
                   type="button"
@@ -268,7 +393,7 @@ export function PortalMembersView({
                       : 'text-[#737373] hover:text-black'
                   }`}
                 >
-                  {st}
+                  {st === 'Pending Approval' ? 'Pending' : st}
                 </button>
               ))}
             </div>
@@ -276,8 +401,57 @@ export function PortalMembersView({
         )}
       </div>
 
-      {tab === 'members' ? (
-        <div className="mainline-surface rounded-[16px] overflow-hidden">
+      {tab === 'approvals' ? (
+        <div className="liquid-glass-card rounded-[16px] divide-y divide-black/[0.06]">
+          {pendingMembers.length === 0 ? (
+            <p className="p-6 text-[13px] text-[#737373]">
+              No pending member approvals right now. Website signups and Front Desk registrations awaiting activation will appear here.
+            </p>
+          ) : (
+            pendingMembers.map((pm) => {
+              const isWeb = isWebsiteSignupMember(pm);
+              const decision = canApprovePendingMember({ actorRole, isWebsiteSignup: isWeb });
+              return (
+                <div
+                  key={pm.id}
+                  className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-[14px] font-semibold text-black">{pm.fullName}</p>
+                      <span
+                        className={`text-[11px] font-semibold ${
+                          isWeb ? 'text-[#2667FF]' : 'text-[#D97706]'
+                        }`}
+                      >
+                        {isWeb ? 'Website Signup' : 'Desk Registration'}
+                      </span>
+                    </div>
+                    <p className="text-[12px] text-[#737373] tabular-nums mt-0.5">
+                      <span className="font-mono">{pm.memberCode}</span> · {pm.email} · {pm.phone} ·{' '}
+                      {branchMap.get(pm.branchId) ?? 'Primary Branch'} · Plan: {pm.planName}
+                    </p>
+                  </div>
+                  {decision.ok && onApproveMember ? (
+                    <button
+                      type="button"
+                      onClick={() => openApproveModal(pm)}
+                      className="mainline-btn-primary h-9 rounded-[10px] px-4 text-[12px] font-medium whitespace-nowrap self-start sm:self-center"
+                    >
+                      Approve &amp; activate
+                    </button>
+                  ) : (
+                    <span className="text-[12px] text-[#737373] whitespace-nowrap self-start sm:self-center">
+                      Awaiting Manager / Admin approval
+                    </span>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      ) : tab === 'members' ? (
+        <div className="liquid-glass-card rounded-[16px] overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
@@ -384,14 +558,16 @@ export function PortalMembersView({
           role="dialog"
           aria-label="Register new member"
         >
-          <div className="w-full max-w-xl rounded-[16px] bg-white p-6 mainline-surface max-h-[90vh] overflow-y-auto">
+          <div className="w-full max-w-xl rounded-[20px] p-6 liquid-glass-modal max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between mb-4">
               <div>
                 <h2 className="font-display text-[20px] font-semibold tracking-[-0.025em] text-black">
                   New member registration
                 </h2>
                 <p className="text-[12px] text-[#737373]">
-                  Activates membership, generates QR pass, and issues sequential GST invoice.
+                  {isDeskRegistration
+                    ? 'Submitted as Pending Approval — Branch Manager or Admin must activate this membership.'
+                    : 'Activates membership, creates portal login (optional), generates QR pass, and issues GST invoice.'}
                 </p>
               </div>
               <button
@@ -465,6 +641,61 @@ export function PortalMembersView({
                   </select>
                 </div>
               </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="reg-password" className="block text-[12px] font-medium text-[#24292F] mb-1">
+                    Portal login password (optional)
+                  </label>
+                  <input
+                    id="reg-password"
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Min 8 chars for member sign-in"
+                    className="w-full h-10 rounded-[10px] border border-black/15 px-3 text-[14px] focus:border-[#2667FF] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="reg-trainer" className="block text-[12px] font-medium text-[#24292F] mb-1">
+                    Assign trainer (optional)
+                  </label>
+                  <select
+                    id="reg-trainer"
+                    value={assignedTrainerId}
+                    onChange={(e) => setAssignedTrainerId(e.target.value)}
+                    className="w-full h-10 rounded-[10px] border border-black/15 px-3 text-[14px] bg-white focus:border-[#2667FF] focus:outline-none"
+                  >
+                    <option value="">No trainer yet</option>
+                    {activeTrainers.map((t) => (
+                      <option key={t.id} value={String(t.id)}>
+                        {t.fullName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {ptPackages.length > 0 && assignedTrainerId && (
+                <div>
+                  <label htmlFor="reg-pt-pkg" className="block text-[12px] font-medium text-[#24292F] mb-1">
+                    Optional PT package
+                  </label>
+                  <select
+                    id="reg-pt-pkg"
+                    value={ptPackageId}
+                    onChange={(e) => setPtPackageId(e.target.value)}
+                    className="w-full h-10 rounded-[10px] border border-black/15 px-3 text-[14px] bg-white focus:border-[#2667FF] focus:outline-none"
+                  >
+                    <option value="">Membership only (no PT package)</option>
+                    {ptPackages.map((pkg) => (
+                      <option key={pkg.id} value={String(pkg.id)}>
+                        {pkg.name} ({pkg.sessionsCount} sessions{canViewBillingSummary ? ` · ${formatInr(pkg.priceInr)}` : ''})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -612,7 +843,190 @@ export function PortalMembersView({
                   disabled={submitting}
                   className="mainline-btn-primary h-10 rounded-[12px] px-5 text-[14px] font-medium disabled:opacity-60"
                 >
-                  {submitting ? 'Activating...' : 'Activate & issue GST invoice'}
+                  {submitting
+                    ? 'Saving...'
+                    : isDeskRegistration
+                      ? 'Submit for approval'
+                      : 'Activate & issue GST invoice'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Approve Pending Member Modal */}
+      {approvingMember && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 overflow-y-auto"
+          role="dialog"
+          aria-label={`Approve ${approvingMember.fullName}`}
+        >
+          <div className="w-full max-w-lg rounded-[20px] p-6 liquid-glass-modal space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="font-display text-[20px] font-semibold tracking-[-0.025em] text-black">
+                  Approve &amp; activate member
+                </h2>
+                <p className="text-[12px] text-[#737373]">
+                  {approvingMember.fullName} ({approvingMember.email}) · Assign branch, plan, optional PT, and initial payment.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setApprovingMember(null)}
+                aria-label="Close approval dialog"
+                className="flex h-9 w-9 items-center justify-center rounded-[10px] mainline-btn-outline"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleApproveSubmit} className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="app-branch" className="block text-[12px] font-medium text-[#24292F] mb-1">
+                    Branch
+                  </label>
+                  <select
+                    id="app-branch"
+                    value={String(approveBranchId)}
+                    onChange={(e) => setApproveBranchId(Number(e.target.value))}
+                    className="w-full h-10 rounded-[10px] border border-black/15 bg-white px-3 text-[13px]"
+                  >
+                    {branches.map((b) => (
+                      <option key={b.id} value={String(b.id)}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="app-plan" className="block text-[12px] font-medium text-[#24292F] mb-1">
+                    Membership plan
+                  </label>
+                  <select
+                    id="app-plan"
+                    value={String(approvePlanId)}
+                    onChange={(e) => setApprovePlanId(Number(e.target.value))}
+                    className="w-full h-10 rounded-[10px] border border-black/15 bg-white px-3 text-[13px]"
+                  >
+                    {plans.map((p) => (
+                      <option key={p.id} value={String(p.id)}>
+                        {p.name} ({formatInr(p.priceInr)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="app-phone" className="block text-[12px] font-medium text-[#24292F] mb-1">
+                    Phone number
+                  </label>
+                  <input
+                    id="app-phone"
+                    value={approvePhone}
+                    onChange={(e) => setApprovePhone(e.target.value)}
+                    className="w-full h-10 rounded-[10px] border border-black/15 px-3 text-[13px]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="app-trainer" className="block text-[12px] font-medium text-[#24292F] mb-1">
+                    Assigned trainer (optional)
+                  </label>
+                  <select
+                    id="app-trainer"
+                    value={approveTrainerId}
+                    onChange={(e) => setApproveTrainerId(e.target.value)}
+                    className="w-full h-10 rounded-[10px] border border-black/15 bg-white px-3 text-[13px]"
+                  >
+                    <option value="">No trainer</option>
+                    {activeTrainers.map((t) => (
+                      <option key={t.id} value={String(t.id)}>
+                        {t.fullName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {ptPackages.length > 0 && approveTrainerId && (
+                <div>
+                  <label htmlFor="app-pt-pkg" className="block text-[12px] font-medium text-[#24292F] mb-1">
+                    PT package (optional)
+                  </label>
+                  <select
+                    id="app-pt-pkg"
+                    value={approvePtPackageId}
+                    onChange={(e) => setApprovePtPackageId(e.target.value)}
+                    className="w-full h-10 rounded-[10px] border border-black/15 bg-white px-3 text-[13px]"
+                  >
+                    <option value="">No PT package</option>
+                    {ptPackages.map((pkg) => (
+                      <option key={pkg.id} value={String(pkg.id)}>
+                        {pkg.name} ({pkg.sessionsCount} sessions · {formatInr(pkg.priceInr)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="app-mode" className="block text-[12px] font-medium text-[#24292F] mb-1">
+                    Payment mode
+                  </label>
+                  <select
+                    id="app-mode"
+                    value={approveMode}
+                    onChange={(e) => setApproveMode(e.target.value)}
+                    className="w-full h-10 rounded-[10px] border border-black/15 bg-white px-3 text-[13px]"
+                  >
+                    {['UPI', 'Card', 'Cash', 'Bank Transfer'].map((mode) => (
+                      <option key={mode} value={mode}>
+                        {mode}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="app-paid" className="block text-[12px] font-medium text-[#24292F] mb-1">
+                    Paid now (INR, optional)
+                  </label>
+                  <input
+                    id="app-paid"
+                    type="number"
+                    min={0}
+                    value={approvePaidNow}
+                    onChange={(e) => setApprovePaidNow(e.target.value)}
+                    placeholder="0 if paying later"
+                    className="w-full h-10 rounded-[10px] border border-black/15 px-3 text-[13px] tabular-nums"
+                  />
+                </div>
+              </div>
+
+              {approveError && (
+                <p role="alert" className="text-[12px] font-medium text-[#DC2626]">
+                  {approveError}
+                </p>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setApprovingMember(null)}
+                  className="mainline-btn-outline h-10 rounded-[12px] px-4 text-[13px] font-medium"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={approveBusy}
+                  className="mainline-btn-primary h-10 rounded-[12px] px-5 text-[13px] font-medium disabled:opacity-50"
+                >
+                  {approveBusy ? 'Approving...' : 'Approve & activate'}
                 </button>
               </div>
             </form>
@@ -818,6 +1232,7 @@ interface BillingViewProps {
   invoices: InvoiceRecord[];
   payments: PaymentRecord[];
   canApproveHighRefund: boolean;
+  canViewRevenue?: boolean;
   isMemberView?: boolean;
   memberName?: string;
   memberHomeBranchName?: string;
@@ -835,6 +1250,7 @@ export function PortalBillingView({
   invoices,
   payments,
   canApproveHighRefund,
+  canViewRevenue = true,
   isMemberView = false,
   memberName,
   memberHomeBranchName,
@@ -886,39 +1302,47 @@ export function PortalBillingView({
         <p className="text-[12px] text-[#737373]">
           {isMemberView
             ? `${memberHomeBranchName ? `Home branch: ${memberHomeBranchName} · ` : ''}GSTIN ${tenant.gstNumber} · Your personal tax invoices${memberName ? ` (${memberName})` : ''}`
-            : `GSTIN ${tenant.gstNumber} · Sequential numbering (${tenant.invoicePrefix}/XXXX) · Immutable payment ledger`}
+            : canViewRevenue
+              ? `GSTIN ${tenant.gstNumber} · Sequential numbering (${tenant.invoicePrefix}/XXXX) · Immutable payment ledger`
+              : `Client payment status ledger · Check paid amount & balance due per member (aggregate revenue totals hidden)`}
         </p>
         <h1 className="font-display text-[24px] sm:text-[28px] font-semibold tracking-[-0.025em] text-black">
-          {isMemberView ? 'My billing & GST receipts' : 'Billing & GST automation'}
+          {isMemberView
+            ? 'My billing & GST receipts'
+            : canViewRevenue
+              ? 'Billing & GST automation'
+              : 'Client dues & receipts'}
         </h1>
       </div>
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 tabular-nums">
-        <div className="mainline-surface rounded-[16px] p-4 sm:p-5">
-          <p className="text-[12px] text-[#737373]">Total invoiced</p>
-          <p className="font-display mt-1.5 text-[22px] font-semibold text-black">
-            {formatInr(totalBilled)}
-          </p>
+      {canViewRevenue && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 tabular-nums">
+          <div className="liquid-glass-card rounded-[16px] p-4 sm:p-5">
+            <p className="text-[12px] text-[#737373]">Total invoiced</p>
+            <p className="font-display mt-1.5 text-[22px] font-semibold text-black">
+              {formatInr(totalBilled)}
+            </p>
+          </div>
+          <div className="liquid-glass-card rounded-[16px] p-4 sm:p-5">
+            <p className="text-[12px] text-[#737373]">Net collected</p>
+            <p className="font-display mt-1.5 text-[22px] font-semibold text-[#16A34A]">
+              {formatInr(totalPaid)}
+            </p>
+          </div>
+          <div className="liquid-glass-card rounded-[16px] p-4 sm:p-5">
+            <p className="text-[12px] text-[#737373]">Balance due</p>
+            <p className="font-display mt-1.5 text-[22px] font-semibold text-[#D97706]">
+              {formatInr(totalDue)}
+            </p>
+          </div>
+          <div className="liquid-glass-card rounded-[16px] p-4 sm:p-5">
+            <p className="text-[12px] text-[#737373]">GST ({tenant.gstRate}%)</p>
+            <p className="font-display mt-1.5 text-[22px] font-semibold text-[#0550AE]">
+              {formatInr(totalGst)}
+            </p>
+          </div>
         </div>
-        <div className="mainline-surface rounded-[16px] p-4 sm:p-5">
-          <p className="text-[12px] text-[#737373]">Net collected</p>
-          <p className="font-display mt-1.5 text-[22px] font-semibold text-[#16A34A]">
-            {formatInr(totalPaid)}
-          </p>
-        </div>
-        <div className="mainline-surface rounded-[16px] p-4 sm:p-5">
-          <p className="text-[12px] text-[#737373]">Balance due</p>
-          <p className="font-display mt-1.5 text-[22px] font-semibold text-[#D97706]">
-            {formatInr(totalDue)}
-          </p>
-        </div>
-        <div className="mainline-surface rounded-[16px] p-4 sm:p-5">
-          <p className="text-[12px] text-[#737373]">GST ({tenant.gstRate}%)</p>
-          <p className="font-display mt-1.5 text-[22px] font-semibold text-[#0550AE]">
-            {formatInr(totalGst)}
-          </p>
-        </div>
-      </div>
+      )}
 
       <div className="inline-flex items-center gap-1 rounded-[12px] bg-[#F4F4F5] p-1">
         {(['All', 'Due', 'Paid', 'Refunded'] as const).map((tab) => (
@@ -942,7 +1366,7 @@ export function PortalBillingView({
               <tr className="border-b border-black/[0.08] text-[12px] font-medium text-[#737373]">
                 <th className="py-3 px-4">Invoice #</th>
                 <th className="py-3 px-4">Member &amp; Description</th>
-                <th className="py-3 px-4 text-right">Total (incl. GST)</th>
+                <th className="py-3 px-4 text-right">Paid</th>
                 <th className="py-3 px-4 text-right">Due</th>
                 <th className="py-3 px-4">Status</th>
                 <th className="py-3 px-4 text-right">Actions</th>
@@ -964,11 +1388,11 @@ export function PortalBillingView({
                     <td className="py-3.5 px-4">
                       <p className="font-medium text-black">{inv.memberName}</p>
                       <p className="text-[12px] text-[#737373]">
-                        {inv.description} · GST {formatInr(inv.gstAmountInr)}
+                        {inv.description} · Total {formatInr(inv.totalInr)}
                       </p>
                     </td>
-                    <td className="py-3.5 px-4 text-right font-medium text-black">
-                      {formatInr(inv.totalInr)}
+                    <td className="py-3.5 px-4 text-right font-medium text-[#16A34A]">
+                      {formatInr(inv.paidInr)}
                     </td>
                     <td className="py-3.5 px-4 text-right font-medium text-[#D97706]">
                       {formatInr(inv.balanceDueInr)}

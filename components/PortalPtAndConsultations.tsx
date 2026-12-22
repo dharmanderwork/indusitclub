@@ -21,8 +21,11 @@ interface PtConsultProps {
   ptPurchases: PtPurchaseRecord[];
   ptSessions: PtSessionRecord[];
   isMemberView?: boolean;
+  isTrainerView?: boolean;
+  showPricing?: boolean;
   canViewCommission?: boolean;
   currentMember?: MemberRecord;
+  coachProfile?: TrainerRecord;
   todayVisitingBranchId?: number | null;
   onScheduleSession: (payload: {
     memberId: number;
@@ -52,8 +55,11 @@ export function PortalPtAndConsultationsView({
   ptPurchases,
   ptSessions,
   isMemberView = false,
+  isTrainerView = false,
+  showPricing = true,
   canViewCommission = true,
   currentMember,
+  coachProfile,
   todayVisitingBranchId = null,
   onScheduleSession,
   onUpdateSessionStatus,
@@ -231,11 +237,42 @@ export function PortalPtAndConsultationsView({
         </div>
       )}
 
+      {/* Trainer Coaching Profile Summary (NO pricing / NO commission) */}
+      {isTrainerView && !isConsult && coachProfile && (
+        <section className="liquid-glass-featured rounded-[18px] p-5 text-white">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <p className="text-[12px] text-white/80">My coaching profile · {coachProfile.speciality}</p>
+              <h2 className="font-display text-[20px] font-semibold tracking-[-0.02em] text-white mt-0.5">
+                {coachProfile.fullName}
+              </h2>
+              <p className="text-[12px] text-white/85 mt-1">
+                {coachProfile.certifications} · {coachProfile.availability}
+              </p>
+            </div>
+            <div className="flex items-center gap-6 tabular-nums border-t sm:border-t-0 border-white/20 pt-3 sm:pt-0">
+              <div>
+                <p className="text-[11px] text-white/75">Sessions delivered</p>
+                <p className="font-display text-[22px] font-semibold text-white">
+                  {coachProfile.sessionsDelivered}
+                </p>
+              </div>
+              <div>
+                <p className="text-[11px] text-white/75">Active trainees</p>
+                <p className="font-display text-[22px] font-semibold text-white">
+                  {members.length}
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Active PT Balances (PT view only) */}
       {!isConsult && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {ptPurchases.map((pur) => (
-            <div key={pur.id} className="mainline-surface rounded-[16px] p-5">
+            <div key={pur.id} className="liquid-glass-card rounded-[16px] p-5">
               <div className="flex items-center justify-between text-[12px] text-[#737373]">
                 <span>{pur.trainerName}</span>
                 <span className="tabular-nums">Valid till {pur.validUntil}</span>
@@ -266,24 +303,46 @@ export function PortalPtAndConsultationsView({
           ))}
 
           {ptPackages.slice(0, Math.max(1, 3 - ptPurchases.length)).map((pkg) => (
-            <div key={`pkg-${pkg.id}`} className="mainline-surface rounded-[16px] p-5 bg-[#FAFAFA]">
+            <div key={`pkg-${pkg.id}`} className="liquid-glass-card rounded-[16px] p-5 bg-[#FAFAFA]/80">
               <p className="text-[12px] text-[#0550AE] font-medium">Available PT package</p>
               <h2 className="font-display mt-1 text-[17px] font-semibold text-black">{pkg.name}</h2>
               <p className="mt-1 text-[13px] text-[#737373] tabular-nums">
                 {pkg.sessionsCount} sessions · {pkg.validityDays} days · {pkg.trainerName}
               </p>
-              <p className="font-display mt-4 text-[20px] font-semibold text-black tabular-nums">
-                {formatInr(pkg.priceInr)}{' '}
-                <span className="text-[12px] font-normal text-[#737373]">+ GST</span>
-              </p>
+              {showPricing && (
+                <p className="font-display mt-4 text-[20px] font-semibold text-black tabular-nums">
+                  {formatInr(pkg.priceInr)}{' '}
+                  <span className="text-[12px] font-normal text-[#737373]">+ GST</span>
+                </p>
+              )}
             </div>
           ))}
         </div>
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Schedule Form */}
-        <section className="lg:col-span-5 mainline-surface rounded-[16px] p-5 sm:p-6">
+        {/* Schedule Form (Staff only — Members view PT session logs read-only) */}
+        {isMemberView ? (
+          <section className="lg:col-span-5 liquid-glass-card rounded-[16px] p-5 sm:p-6 space-y-3">
+            <h2 className="font-display text-[18px] font-semibold tracking-[-0.025em] text-black">
+              {isConsult ? 'Consultation schedule' : 'Assigned PT coaching'}
+            </h2>
+            <p className="text-[13px] text-[#24292F] leading-relaxed">
+              {isConsult
+                ? 'Consultations are scheduled by your studio desk or consultant. Your upcoming and completed visits appear in the calendar.'
+                : 'Sessions are scheduled and logged by your assigned trainer. Track your completed workouts and remaining session credits here.'}
+            </p>
+            {currentMember && (
+              <div className="rounded-[12px] border border-black/[0.06] bg-white/70 p-3.5 text-[13px] space-y-1">
+                <p className="font-semibold text-black">{currentMember.fullName}</p>
+                <p className="text-[12px] text-[#737373]">
+                  {currentMember.planName} · {currentMember.status}
+                </p>
+              </div>
+            )}
+          </section>
+        ) : (
+        <section className="lg:col-span-5 liquid-glass-card rounded-[16px] p-5 sm:p-6">
           <h2 className="font-display text-[18px] font-semibold tracking-[-0.025em] text-black mb-1">
             {isConsult ? 'Book consultation slot' : 'Schedule PT session'}
           </h2>
@@ -459,6 +518,7 @@ export function PortalPtAndConsultationsView({
             </button>
           </form>
         </section>
+        )}
 
         {/* Scheduled & Completed Sessions */}
         <section className="lg:col-span-7 mainline-surface rounded-[16px] p-5 sm:p-6">
@@ -568,7 +628,9 @@ export function PortalPtAndConsultationsView({
               ? 'Available wellness consultants'
               : 'Available coaches at your studio'
             : isConsult
-              ? 'Consultants & fees'
+              ? showPricing
+                ? 'Consultants & fees'
+                : 'Consultants roster'
               : canViewCommission
                 ? 'Trainer workload, retention & commission'
                 : 'Trainer workload & retention'}
@@ -591,9 +653,11 @@ export function PortalPtAndConsultationsView({
                 )}
                 <span className="font-semibold text-[#0550AE]">
                   {isConsult
-                    ? formatInr(t.consultationFeeInr)
+                    ? showPricing
+                      ? formatInr(t.consultationFeeInr)
+                      : `${t.retentionPct}% retention`
                     : isMemberView
-                      ? 'Included in PT'
+                      ? 'Assigned coach'
                       : canViewCommission
                         ? `${t.commissionPct}% comm.`
                         : `${t.retentionPct}% retention`}

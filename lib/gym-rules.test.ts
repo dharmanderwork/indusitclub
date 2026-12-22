@@ -4,6 +4,7 @@ import {
   applyPaymentOrRefund,
   calculateGstInvoice,
   calculateMembershipEndDate,
+  canApprovePendingMember,
   canAssignTargetRole,
   canCancelWithNotice,
   canPerformAction,
@@ -17,7 +18,9 @@ import {
   hasBookingConflict,
   isBranchOwnershipAllowed,
   isSectionAllowedForRole,
+  isWebsiteSignupMember,
   resolveMemberByQrOrQuery,
+  resolveMemberRegistrationStatus,
   resolveStaffOnboardingDecision,
   ROLE_META,
   scopeRecordsByTenantAndBranch,
@@ -417,5 +420,70 @@ test('plan management, branch deletion guards, and trainer/consultant onboarding
   );
 });
 
+test('pending approval workflow, strict no-money roles, and check-in guard enforce enterprise boundaries', () => {
+  // Pending Approval members cannot check in, even if staff has override permission
+  const pendingCheckIn = evaluateCheckInEligibility({
+    memberStatus: 'Pending Approval',
+    balanceDueInr: 0,
+    canOverride: true,
+    overrideReason: 'Emergency override attempt',
+  });
+  assert.equal(pendingCheckIn.allowed, false);
+  assert.equal(pendingCheckIn.requiresOverride, false);
+  assert.match(pendingCheckIn.reason ?? '', /Pending Approval/);
 
+  // Member has NO billing section, NO revenue view, and CANNOT schedule PT sessions
+  assert.equal(isSectionAllowedForRole('member', 'billing'), false);
+  assert.equal(ROLE_META.member.mobilePrimaryTabs.includes('billing'), false);
+  assert.equal(ROLE_META.member.canViewRevenue, false);
+  assert.equal(canPerformAction('member', 'schedule_pt_session'), false);
+  assert.equal(canPerformAction('member', 'submit_assessment'), true);
 
+  // Trainer, consultant, and front desk must NEVER see aggregate gym/branch revenue totals
+  for (const r of ['front_desk', 'trainer', 'consultant', 'member'] as const) {
+    assert.equal(ROLE_META[r].canViewRevenue, false);
+    assert.equal(ROLE_META[r].canViewReports, false);
+  }
+  // Branch manager, admin, and super admin see revenue within their allowed scope
+  for (const r of ['branch_manager', 'gym_owner', 'super_admin'] as const) {
+    assert.equal(ROLE_META[r].canViewRevenue, true);
+  }
+
+  // Front Desk member registration enters Pending Approval; Manager/Admin activate directly
+  assert.equal(resolveMemberRegistrationStatus('front_desk'), 'Pending Approval');
+  assert.equal(resolveMemberRegistrationStatus('branch_manager'), 'Active');
+  assert.equal(resolveMemberRegistrationStatus('gym_owner'), 'Active');
+  assert.equal(resolveMemberRegistrationStatus('super_admin'), 'Active');
+
+  // Website signup detection
+  assert.equal(
+    isWebsiteSignupMember({ planName: 'Pending Assignment', healthNotes: '' }),
+    true,
+  );
+  assert.equal(
+    isWebsiteSignupMember({ planName: 'Quarterly All-Access', healthNotes: 'Desk walk-in' }),
+    false,
+  );
+
+  // Front Desk can approve website signups, NOT Desk-created pending members
+  assert.equal(
+    canApprovePendingMember({ actorRole: 'front_desk', isWebsiteSignup: true }).ok,
+    true,
+  );
+  assert.equal(
+    canApprovePendingMember({ actorRole: 'front_desk', isWebsiteSignup: false }).ok,
+    false,
+  );
+
+  // Branch Manager / Admin / Super Admin can approve both
+  for (const r of ['branch_manager', 'gym_owner', 'super_admin'] as const) {
+    assert.equal(canApprovePendingMember({ actorRole: r, isWebsiteSignup: true }).ok, true);
+    assert.equal(canApprovePendingMember({ actorRole: r, isWebsiteSignup: false }).ok, true);
+  }
+
+  // Trainer / consultant / member cannot approve any pending member
+  for (const r of ['trainer', 'consultant', 'member'] as const) {
+    assert.equal(canApprovePendingMember({ actorRole: r, isWebsiteSignup: true }).ok, false);
+    assert.equal(canApprovePendingMember({ actorRole: r, isWebsiteSignup: false }).ok, false);
+  }
+});

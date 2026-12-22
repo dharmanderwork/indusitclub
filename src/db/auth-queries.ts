@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
-import { and, eq, ne } from 'drizzle-orm';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import { ensureDatabaseReady } from './bootstrap.ts';
-import { users } from './schema.ts';
+import { trainers, users } from './schema.ts';
 import { ensureMemberProfileForAuthUser, resolveConfiguredTenant } from './queries.ts';
 import {
   hashPassword,
@@ -156,6 +156,25 @@ export async function authenticateUserWithPassword(params: {
   const valid = verifyPassword(password, row?.passwordHash ?? '');
   if (!row || !valid) {
     return { ok: false, error: 'Invalid email or password.' };
+  }
+
+  if (row.role === 'trainer' || row.role === 'consultant') {
+    const [trainerRow] = await db
+      .select({ isActive: trainers.isActive })
+      .from(trainers)
+      .where(
+        and(
+          eq(trainers.tenantId, row.tenantId),
+          sql`LOWER(${trainers.fullName}) = LOWER(${row.name})`,
+        ),
+      )
+      .limit(1);
+    if (trainerRow && !trainerRow.isActive) {
+      return {
+        ok: false,
+        error: 'Your account is pending activation by a Branch Manager or Admin.',
+      };
+    }
   }
 
   if (row.role === 'member') {

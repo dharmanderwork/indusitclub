@@ -69,6 +69,15 @@ export function evaluateCheckInEligibility(params: {
   const status = params.memberStatus;
   const hasDues = params.balanceDueInr > 0;
 
+  if (status === 'Pending Approval') {
+    return {
+      allowed: false,
+      requiresOverride: false,
+      warning: '',
+      reason: 'Check-in blocked: membership is Pending Approval. Complete onboarding approval first.',
+    };
+  }
+
   if (status === 'Expired' || status === 'Frozen' || status === 'Suspended' || status === 'Closed') {
     const trimmedReason = (params.overrideReason ?? '').trim();
     if (params.canOverride && trimmedReason.length >= 4) {
@@ -251,6 +260,9 @@ export const ROLE_META: Record<
     canReviewParq: boolean;
     canEditFitnessTests: boolean;
     canManageBilling: boolean;
+    canViewRevenue: boolean;
+    canApproveWebsiteMember: boolean;
+    canApproveDeskMember: boolean;
     canRegisterMember: boolean;
     canFreezeOrRenew: boolean;
     canViewLeads: boolean;
@@ -291,6 +303,9 @@ export const ROLE_META: Record<
     canReviewParq: true,
     canEditFitnessTests: true,
     canManageBilling: true,
+    canViewRevenue: true,
+    canApproveWebsiteMember: true,
+    canApproveDeskMember: true,
     canRegisterMember: true,
     canFreezeOrRenew: true,
     canViewLeads: true,
@@ -329,6 +344,9 @@ export const ROLE_META: Record<
     canReviewParq: true,
     canEditFitnessTests: true,
     canManageBilling: true,
+    canViewRevenue: true,
+    canApproveWebsiteMember: true,
+    canApproveDeskMember: true,
     canRegisterMember: true,
     canFreezeOrRenew: true,
     canViewLeads: true,
@@ -366,6 +384,9 @@ export const ROLE_META: Record<
     canReviewParq: true,
     canEditFitnessTests: true,
     canManageBilling: true,
+    canViewRevenue: true,
+    canApproveWebsiteMember: true,
+    canApproveDeskMember: true,
     canRegisterMember: true,
     canFreezeOrRenew: true,
     canViewLeads: true,
@@ -393,6 +414,9 @@ export const ROLE_META: Record<
     canReviewParq: false,
     canEditFitnessTests: false,
     canManageBilling: true,
+    canViewRevenue: false,
+    canApproveWebsiteMember: true,
+    canApproveDeskMember: false,
     canRegisterMember: true,
     canFreezeOrRenew: true,
     canViewLeads: true,
@@ -420,6 +444,9 @@ export const ROLE_META: Record<
     canReviewParq: true,
     canEditFitnessTests: true,
     canManageBilling: false,
+    canViewRevenue: false,
+    canApproveWebsiteMember: false,
+    canApproveDeskMember: false,
     canRegisterMember: false,
     canFreezeOrRenew: false,
     canViewLeads: false,
@@ -447,6 +474,9 @@ export const ROLE_META: Record<
     canReviewParq: true,
     canEditFitnessTests: false,
     canManageBilling: false,
+    canViewRevenue: false,
+    canApproveWebsiteMember: false,
+    canApproveDeskMember: false,
     canRegisterMember: false,
     canFreezeOrRenew: false,
     canViewLeads: false,
@@ -466,14 +496,17 @@ export const ROLE_META: Record<
   member: {
     label: 'Member / Trainee',
     shortLabel: 'Member',
-    allowedSections: ['member_home', 'assessments', 'pt', 'consultations', 'billing'],
-    mobilePrimaryTabs: ['member_home', 'assessments', 'pt', 'billing'],
+    allowedSections: ['member_home', 'assessments', 'pt', 'consultations'],
+    mobilePrimaryTabs: ['member_home', 'assessments', 'pt', 'consultations'],
     canOverrideCheckIn: false,
     canApproveHighRefund: false,
     canAccessSensitiveAssessments: true,
     canReviewParq: false,
     canEditFitnessTests: false,
     canManageBilling: false,
+    canViewRevenue: false,
+    canApproveWebsiteMember: false,
+    canApproveDeskMember: false,
     canRegisterMember: false,
     canFreezeOrRenew: false,
     canViewLeads: false,
@@ -499,6 +532,7 @@ export function isSectionAllowedForRole(role: UserRole, section: PortalSection):
 const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
   super_admin: new Set([
     'register_member',
+    'approve_member',
     'freeze_or_renew_member',
     'check_in',
     'check_out',
@@ -524,6 +558,7 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
   ]),
   gym_owner: new Set([
     'register_member',
+    'approve_member',
     'freeze_or_renew_member',
     'check_in',
     'check_out',
@@ -547,6 +582,7 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
   ]),
   branch_manager: new Set([
     'register_member',
+    'approve_member',
     'freeze_or_renew_member',
     'check_in',
     'check_out',
@@ -563,6 +599,7 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
   ]),
   front_desk: new Set([
     'register_member',
+    'approve_member',
     'freeze_or_renew_member',
     'check_in',
     'check_out',
@@ -593,7 +630,6 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
     'save_trainer_observation',
   ]),
   member: new Set([
-    'schedule_pt_session',
     'save_assessment_draft',
     'submit_assessment',
   ]),
@@ -625,6 +661,39 @@ export function canAssignTargetRole(
   if (actorRole !== 'gym_owner') return false;
   if (existingRole === 'super_admin' || targetRole === 'super_admin') return false;
   return true;
+}
+
+export function resolveMemberRegistrationStatus(actorRole: UserRole): 'Active' | 'Pending Approval' {
+  return actorRole === 'front_desk' ? 'Pending Approval' : 'Active';
+}
+
+export function isWebsiteSignupMember(member: { planName?: string | null; healthNotes?: string | null }): boolean {
+  const planName = (member.planName ?? '').trim().toLowerCase();
+  const notes = (member.healthNotes ?? '').toLowerCase();
+  return planName === 'pending assignment' || notes.includes('self-registered via website');
+}
+
+export function canApprovePendingMember(params: {
+  actorRole: UserRole;
+  isWebsiteSignup: boolean;
+}): { ok: boolean; error?: string } {
+  const meta = ROLE_META[params.actorRole];
+  if (params.isWebsiteSignup) {
+    if (!meta.canApproveWebsiteMember) {
+      return {
+        ok: false,
+        error: 'Forbidden: Your role cannot approve website self-registrations.',
+      };
+    }
+    return { ok: true };
+  }
+  if (!meta.canApproveDeskMember) {
+    return {
+      ok: false,
+      error: 'Forbidden: Members registered by Front Desk require Branch Manager or Admin approval.',
+    };
+  }
+  return { ok: true };
 }
 
 export function resolveStaffOnboardingDecision(params: {

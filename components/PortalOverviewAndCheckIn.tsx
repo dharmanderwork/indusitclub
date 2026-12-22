@@ -157,12 +157,12 @@ export function PortalOverviewView({
         </div>
 
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-          <div className="mainline-surface rounded-[16px] p-4 sm:p-5">
-            <p className="text-[12px] font-medium text-[#737373]">Branch trainees</p>
+          <div className="liquid-glass-card rounded-[16px] p-4 sm:p-5">
+            <p className="text-[12px] font-medium text-[#737373]">Assigned trainees</p>
             <p className="font-display mt-2 text-[26px] font-semibold text-black tabular-nums">
               {activeMembers.length}
             </p>
-            <p className="mt-1 text-[12px] text-[#24292F]">Active on floor roster</p>
+            <p className="mt-1 text-[12px] text-[#24292F]">Active on coaching roster</p>
           </div>
           <div className="mainline-surface rounded-[16px] p-4 sm:p-5">
             <p className="text-[12px] font-medium text-[#737373]">Checked in now</p>
@@ -454,21 +454,19 @@ export function PortalOverviewView({
             </p>
             <p className="mt-1 text-[12px] text-[#24292F]">Follow up on arrival</p>
           </div>
-          <div className="mainline-surface rounded-[16px] p-4 sm:p-5">
-            <p className="text-[12px] font-medium text-[#737373]">Pending dues</p>
-            <p className="font-display mt-2 text-[26px] font-semibold text-black tabular-nums">
-              {formatInr(totalDue)}
+          <div className="liquid-glass-card rounded-[16px] p-4 sm:p-5">
+            <p className="text-[12px] font-medium text-[#737373]">Pending approvals</p>
+            <p className="font-display mt-2 text-[26px] font-semibold text-[#D97706] tabular-nums">
+              {members.filter((m) => m.status === 'Pending Approval').length}
             </p>
-            <p className="mt-1 text-[12px] text-[#D97706] tabular-nums">
-              {dueInvoicesCount} open invoices
-            </p>
+            <p className="mt-1 text-[12px] text-[#24292F]">Website &amp; new signups</p>
           </div>
-          <div className="mainline-surface rounded-[16px] p-4 sm:p-5">
-            <p className="text-[12px] font-medium text-[#737373]">Website leads</p>
+          <div className="liquid-glass-card rounded-[16px] p-4 sm:p-5">
+            <p className="text-[12px] font-medium text-[#737373]">Clients with dues</p>
             <p className="font-display mt-2 text-[26px] font-semibold text-black tabular-nums">
-              {newLeadsCount}
+              {dueInvoicesCount}
             </p>
-            <p className="mt-1 text-[12px] text-[#24292F]">{leads.length} total enquiries</p>
+            <p className="mt-1 text-[12px] text-[#24292F]">{newLeadsCount} new leads</p>
           </div>
         </div>
 

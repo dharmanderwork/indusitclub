@@ -38,6 +38,8 @@ interface TeamViewProps {
     consultationFeeInr: number;
     commissionPct: number;
     bio: string;
+    email?: string;
+    password?: string;
     isActive: boolean;
   }) => Promise<{ ok: boolean; error?: string; warning?: string }>;
   onSetTrainerActive: (payload: {
@@ -91,6 +93,8 @@ export function PortalTeamView({
   const [consultationFeeInr, setConsultationFeeInr] = useState(1200);
   const [commissionPct, setCommissionPct] = useState(30);
   const [bio, setBio] = useState('');
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
   const [activateNow, setActivateNow] = useState(canActivateStaff);
   const [onboardingBusy, setOnboardingBusy] = useState(false);
   const [trainerBusyId, setTrainerBusyId] = useState<number | null>(null);
@@ -136,6 +140,8 @@ export function PortalTeamView({
       consultationFeeInr,
       commissionPct: canViewCommission ? commissionPct : 0,
       bio,
+      email: loginEmail.trim() || undefined,
+      password: loginPassword || undefined,
       isActive: canActivateStaff ? activateNow : false,
     });
     setOnboardingBusy(false);
@@ -150,6 +156,8 @@ export function PortalTeamView({
       setSpeciality('');
       setCertifications('');
       setBio('');
+      setLoginEmail('');
+      setLoginPassword('');
     } else {
       setOnboardMsg({ tone: 'error', message: res.error ?? 'Could not onboard profile.' });
     }
@@ -428,6 +436,26 @@ export function PortalTeamView({
                   />
                 </div>
               )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <input
+                type="email"
+                aria-label="Portal login email"
+                value={loginEmail}
+                onChange={(e) => setLoginEmail(e.target.value)}
+                placeholder="Portal login email (optional, e.g. coach@indusfitclub.com)"
+                className="h-10 rounded-[10px] border border-black/15 px-3 text-[13px]"
+              />
+              <input
+                type="password"
+                aria-label="Portal login password"
+                value={loginPassword}
+                onChange={(e) => setLoginPassword(e.target.value)}
+                placeholder="Create portal password (min 8 chars, optional)"
+                minLength={loginPassword ? 8 : undefined}
+                className="h-10 rounded-[10px] border border-black/15 px-3 text-[13px]"
+              />
             </div>
 
             <textarea
