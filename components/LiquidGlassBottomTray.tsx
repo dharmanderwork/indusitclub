@@ -15,6 +15,7 @@ import {
   QrCode,
   ShieldCheck,
   UserCheck,
+  UserCircle2,
   UserCog,
   Users,
   X,
@@ -38,6 +39,7 @@ export const SECTION_LABELS: Record<
   team: { label: 'Team & Access', shortLabel: 'Team', icon: UserCog },
   reports: { label: 'Reports', shortLabel: 'Reports', icon: BarChart3 },
   tenants: { label: 'Multi-Tenant', shortLabel: 'Clients', icon: ShieldCheck },
+  profile: { label: 'My Profile', shortLabel: 'Profile', icon: UserCircle2 },
 };
 
 interface LiquidGlassBottomTrayProps {

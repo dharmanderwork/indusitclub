@@ -8,15 +8,22 @@ import {
   canAssignTargetRole,
   canCancelWithNotice,
   canPerformAction,
+  canResetMemberPassword,
+  canSchedulePtSessionForPair,
+  computeLiveTrainerStats,
+  computeWorkoutDurationMinutes,
   deductPtSession,
   evaluateBranchDeletion,
   evaluateCheckInEligibility,
   evaluateCrossBranchCheckIn,
+  formatDurationMinutes,
   formatInr,
   formatInvoiceNumber,
   getSameDayVisitingBranchId,
+  groupAttendanceByIstDate,
   hasBookingConflict,
   isBranchOwnershipAllowed,
+  isLeadConverted,
   isSectionAllowedForRole,
   isWebsiteSignupMember,
   resolveMemberByQrOrQuery,
@@ -487,3 +494,118 @@ test('pending approval workflow, strict no-money roles, and check-in guard enfor
     assert.equal(canApprovePendingMember({ actorRole: r, isWebsiteSignup: false }).ok, false);
   }
 });
+
+test('workout duration calendar, live trainer stats, PT trainer assignment, password reset, and lead conversion rules', () => {
+  // Duration helpers
+  assert.equal(
+    computeWorkoutDurationMinutes('2026-12-22T01:30:00.000Z', '2026-12-22T02:55:00.000Z'),
+    85,
+  );
+  assert.equal(computeWorkoutDurationMinutes('2026-12-22T01:30:00.000Z', null), 0);
+  assert.equal(formatDurationMinutes(85), '1h 25m');
+  assert.equal(formatDurationMinutes(60), '1h');
+  assert.equal(formatDurationMinutes(42), '42m');
+
+  // IST calendar grouping (01:30 UTC == 07:00 IST on same day)
+  const grouped = groupAttendanceByIstDate([
+    { checkInAt: '2026-12-22T01:30:00.000Z', checkOutAt: '2026-12-22T02:30:00.000Z' },
+    { checkInAt: '2026-12-22T12:00:00.000Z', checkOutAt: '2026-12-22T12:45:00.000Z' },
+    { checkInAt: '2026-12-21T20:00:00.000Z', checkOutAt: null }, // 2026-12-22 01:30 IST
+  ]);
+  assert.equal(grouped.get('2026-12-22')?.visitCount, 3);
+  assert.equal(grouped.get('2026-12-22')?.totalMinutes, 105);
+  assert.equal(grouped.get('2026-12-22')?.hasActiveSession, true);
+
+  // Live trainer stats deduplicate members assigned directly and via PT package
+  const liveTrainers = computeLiveTrainerStats(
+    [
+      { id: 1, assignedMembersCount: 0, sessionsDelivered: 0 },
+      { id: 2, assignedMembersCount: 99, sessionsDelivered: 99 },
+    ],
+    [
+      { id: 10, assignedTrainerId: 1, status: 'Active' },
+      { id: 11, assignedTrainerId: 1, status: 'Closed' },
+      { id: 12, assignedTrainerId: 2, status: 'Active' },
+    ],
+    [
+      { memberId: 10, trainerId: 1, status: 'Active' },
+      { memberId: 13, trainerId: 1, status: 'Active' },
+    ],
+    [
+      { trainerId: 1, status: 'Completed' },
+      { trainerId: 1, status: 'Completed' },
+      { trainerId: 1, status: 'Scheduled' },
+      { trainerId: 2, status: 'Missed' },
+    ],
+  );
+  assert.equal(liveTrainers[0].assignedMembersCount, 2);
+  assert.equal(liveTrainers[0].sessionsDelivered, 2);
+  assert.equal(liveTrainers[1].assignedMembersCount, 1);
+  assert.equal(liveTrainers[1].sessionsDelivered, 0);
+
+  // PT session scheduling: trainer restricted to assigned members + own profile
+  assert.equal(
+    canSchedulePtSessionForPair({
+      actorRole: 'trainer',
+      actorTrainerId: 1,
+      requestedTrainerId: 1,
+      member: { id: 10, assignedTrainerId: 1 },
+      memberPurchases: [],
+      sessionType: 'PT',
+    }).ok,
+    true,
+  );
+  assert.equal(
+    canSchedulePtSessionForPair({
+      actorRole: 'trainer',
+      actorTrainerId: 1,
+      requestedTrainerId: 1,
+      member: { id: 12, assignedTrainerId: 2 },
+      memberPurchases: [],
+      sessionType: 'PT',
+    }).ok,
+    false,
+  );
+  assert.equal(
+    canSchedulePtSessionForPair({
+      actorRole: 'trainer',
+      actorTrainerId: 1,
+      requestedTrainerId: 2,
+      member: { id: 10, assignedTrainerId: 1 },
+      memberPurchases: [],
+      sessionType: 'PT',
+    }).ok,
+    false,
+  );
+  // Front desk can assign ANY active trainer (substitute coach)
+  assert.equal(
+    canSchedulePtSessionForPair({
+      actorRole: 'front_desk',
+      actorTrainerId: null,
+      requestedTrainerId: 2,
+      member: { id: 10, assignedTrainerId: 1 },
+      memberPurchases: [],
+      sessionType: 'PT',
+    }).ok,
+    true,
+  );
+
+  // Member password reset RBAC & branch isolation
+  assert.equal(canResetMemberPassword({ actorRole: 'front_desk', actorBranchId: 1, targetMemberBranchId: 1 }).ok, true);
+  assert.equal(canResetMemberPassword({ actorRole: 'front_desk', actorBranchId: 1, targetMemberBranchId: 2 }).ok, false);
+  assert.equal(canResetMemberPassword({ actorRole: 'branch_manager', actorBranchId: 1, targetMemberBranchId: 1 }).ok, true);
+  assert.equal(canResetMemberPassword({ actorRole: 'gym_owner', actorBranchId: null, targetMemberBranchId: 2 }).ok, true);
+  assert.equal(canResetMemberPassword({ actorRole: 'trainer', actorBranchId: 1, targetMemberBranchId: 1 }).ok, false);
+  assert.equal(canResetMemberPassword({ actorRole: 'member', actorBranchId: 1, targetMemberBranchId: 1 }).ok, false);
+
+  // Every role has access to profile section
+  for (const r of Object.keys(ROLE_META) as Array<keyof typeof ROLE_META>) {
+    assert.equal(isSectionAllowedForRole(r, 'profile'), true);
+  }
+
+  // Lead conversion helper
+  assert.equal(isLeadConverted({ status: 'Converted' }), true);
+  assert.equal(isLeadConverted({ status: 'converted' }), true);
+  assert.equal(isLeadConverted({ status: 'New' }), false);
+});
+

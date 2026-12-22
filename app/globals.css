@@ -186,6 +186,57 @@
     inset 0 1px 0 0 rgba(255, 255, 255, 0.98);
 }
 
+.mainline-label {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  color: #24292f;
+  margin-bottom: 5px;
+}
+
+.mainline-input {
+  width: 100%;
+  height: 42px;
+  border-radius: 11px;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  background-color: rgba(255, 255, 255, 0.95);
+  padding-left: 12px;
+  padding-right: 12px;
+  font-size: 14px;
+  color: #000000;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  transition:
+    border-color 0.15s cubic-bezier(0.4, 0, 0.2, 1),
+    box-shadow 0.15s cubic-bezier(0.4, 0, 0.2, 1),
+    background-color 0.15s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.mainline-input:focus {
+  outline: none;
+  border-color: #2667ff;
+  background-color: #ffffff;
+  box-shadow:
+    0 0 0 3px rgba(38, 103, 255, 0.14),
+    0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.mainline-input:disabled {
+  background-color: #f4f4f5;
+  color: #737373;
+  cursor: not-allowed;
+}
+
+.form-section-card {
+  border-radius: 14px;
+  border: 1px solid rgba(15, 23, 42, 0.07);
+  background: linear-gradient(
+    180deg,
+    rgba(250, 251, 255, 0.9) 0%,
+    rgba(246, 248, 252, 0.72) 100%
+  );
+  padding: 14px 16px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

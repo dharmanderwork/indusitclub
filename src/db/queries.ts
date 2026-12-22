@@ -40,6 +40,9 @@ import {
   calculateMembershipEndDate,
   canApprovePendingMember,
   canAssignTargetRole,
+  canResetMemberPassword,
+  canSchedulePtSessionForPair,
+  computeLiveTrainerStats,
   deductPtSession,
   evaluateBranchDeletion,
   evaluateCheckInEligibility,
@@ -47,6 +50,7 @@ import {
   formatInvoiceNumber,
   hasBookingConflict,
   isBranchOwnershipAllowed,
+  isLeadConverted,
   isWebsiteSignupMember,
   resolveMemberRegistrationStatus,
   resolveStaffOnboardingDecision,
@@ -399,7 +403,7 @@ export async function getWorkspaceBundle(
         .from(attendanceRecords)
         .where(eq(attendanceRecords.tenantId, tid))
         .orderBy(desc(attendanceRecords.checkInAt))
-        .limit(80),
+        .limit(400),
       db.select().from(ptPackages).where(eq(ptPackages.tenantId, tid)).orderBy(ptPackages.id),
       db.select().from(ptPurchases).where(eq(ptPurchases.tenantId, tid)).orderBy(desc(ptPurchases.id)),
       db.select().from(ptSessions).where(eq(ptSessions.tenantId, tid)).orderBy(desc(ptSessions.id)),
@@ -613,15 +617,21 @@ export async function getWorkspaceBundle(
 
     const canSeeCommission = !roleMeta || roleMeta.canViewCommission;
     const hidePricing = role === 'member' || role === 'trainer' || role === 'consultant';
-    let relevantTrainers = tenantTrainers;
+    const liveTenantTrainers = computeLiveTrainerStats(
+      tenantTrainers,
+      tenantMembers,
+      tenantPurchases,
+      tenantSessions,
+    );
+    let relevantTrainers = liveTenantTrainers;
     if (role === 'member') {
-      relevantTrainers = tenantTrainers.filter((t) => t.isActive);
+      relevantTrainers = liveTenantTrainers.filter((t) => t.isActive);
     } else if (role === 'trainer' || role === 'consultant') {
-      relevantTrainers = tenantTrainers.filter(
+      relevantTrainers = liveTenantTrainers.filter(
         (t) => t.isActive && (!assignedBranchId || t.branchId === assignedBranchId),
       );
     } else if ((role === 'branch_manager' || role === 'front_desk') && assignedBranchId) {
-      relevantTrainers = tenantTrainers.filter((t) => t.branchId === assignedBranchId);
+      relevantTrainers = liveTenantTrainers.filter((t) => t.branchId === assignedBranchId);
     }
     const maskedTrainers = relevantTrainers.map((t) => ({
       ...t,
@@ -685,7 +695,8 @@ export async function executeWorkspaceMutation(
 ) {
   try {
     await ensureSeeded();
-    const actorRole = (actor.role as UserRole) in ROLE_META ? (actor.role as UserRole) : 'member';
+    const normalizedActorRole = String(actor.role ?? '').trim().toLowerCase() as UserRole;
+    const actorRole = normalizedActorRole in ROLE_META ? normalizedActorRole : 'member';
     const actorMeta = ROLE_META[actorRole];
     const actorBranchId = actor.branchId ?? null;
     const assertBranch = (targetBranchId: number | null) =>
@@ -763,7 +774,29 @@ export async function executeWorkspaceMutation(
           if (pkg) validPtPackage = pkg;
         }
 
-        const initialStatus = resolveMemberRegistrationStatus(actorRole);
+        const leadId = payload.leadId ? Number(payload.leadId) : null;
+        let convertingLead: typeof leads.$inferSelect | null = null;
+        if (leadId) {
+          const [foundLead] = await db
+            .select()
+            .from(leads)
+            .where(and(eq(leads.id, leadId), eq(leads.tenantId, tenantId)))
+            .limit(1);
+          if (!foundLead) {
+            return { ok: false, error: 'Selected website lead was not found.' };
+          }
+          if (isLeadConverted(foundLead)) {
+            return { ok: false, error: 'This lead has already been converted to a member.' };
+          }
+          convertingLead = foundLead;
+        }
+
+        // Restrict-only flag: allows Super Admin testing Front Desk view to submit as Pending Approval
+        const simulateDeskPending =
+          actorRole === 'super_admin' && Boolean(payload.simulateDeskPending);
+        const initialStatus = simulateDeskPending
+          ? 'Pending Approval'
+          : resolveMemberRegistrationStatus(actorRole);
         const existingMembers = await db
           .select({ id: members.id })
           .from(members)
@@ -797,6 +830,19 @@ export async function executeWorkspaceMutation(
             healthNotes: String(payload.healthNotes ?? ''),
           })
           .returning();
+
+        if (convertingLead) {
+          const updatedNotes = [
+            convertingLead.notes,
+            `Converted to member ${memberCode}`,
+          ]
+            .filter(Boolean)
+            .join(' · ');
+          await db
+            .update(leads)
+            .set({ status: 'Converted', notes: updatedNotes })
+            .where(and(eq(leads.id, convertingLead.id), eq(leads.tenantId, tenantId)));
+        }
 
         // Create or link portal login account if a password was supplied
         if (password) {
@@ -1150,6 +1196,12 @@ export async function executeWorkspaceMutation(
         if (!assertBranch(member.branchId)) {
           return { ok: false, error: 'Forbidden: Member belongs to another branch.' };
         }
+        if (member.status === 'Pending Approval') {
+          return {
+            ok: false,
+            error: 'Cannot freeze or renew a Pending Approval member. Approve and activate first.',
+          };
+        }
 
         const nextEndDate = calculateMembershipEndDate(member.endDate, days, 0);
         const nextStatus = mode === 'freeze' ? 'Frozen' : 'Active';
@@ -1168,6 +1220,183 @@ export async function executeWorkspaceMutation(
           entityType: 'Member',
           entityId: member.memberCode,
           details: `${mode === 'freeze' ? 'Frozen' : 'Extended'} by ${days} days to ${nextEndDate}. Reason: ${reason}`,
+        });
+
+        return { ok: true };
+      }
+
+      case 'update_member': {
+        if (!actorMeta.canEditMember) {
+          return { ok: false, error: 'Forbidden: Your role cannot edit member profiles.' };
+        }
+        const memberId = Number(payload.memberId);
+        const [member] = await db
+          .select()
+          .from(members)
+          .where(and(eq(members.id, memberId), eq(members.tenantId, tenantId)))
+          .limit(1);
+        if (!member) return { ok: false, error: 'Member not found.' };
+        if (!assertBranch(member.branchId)) {
+          return { ok: false, error: 'Forbidden: Member belongs to another branch.' };
+        }
+
+        const fullName = String(payload.fullName ?? member.fullName).trim();
+        const phone = String(payload.phone ?? member.phone).trim();
+        const nextEmailRaw = payload.email !== undefined ? String(payload.email) : member.email;
+        const email = normalizeEmail(nextEmailRaw);
+        if (!fullName || !phone || !isValidEmail(email)) {
+          return { ok: false, error: 'Valid full name, phone number, and email are required.' };
+        }
+
+        const requestedBranchId = payload.branchId ? Number(payload.branchId) : member.branchId;
+        const nextBranchId =
+          actorMeta.isBranchLocked && actorBranchId ? actorBranchId : requestedBranchId;
+        const [targetBranch] = await db
+          .select()
+          .from(branches)
+          .where(and(eq(branches.id, nextBranchId), eq(branches.tenantId, tenantId)))
+          .limit(1);
+        if (!targetBranch) return { ok: false, error: 'Selected branch was not found.' };
+
+        let assignedTrainerId: number | null = member.assignedTrainerId;
+        if (payload.assignedTrainerId !== undefined) {
+          if (payload.assignedTrainerId === null || payload.assignedTrainerId === '') {
+            assignedTrainerId = null;
+          } else {
+            const tid = Number(payload.assignedTrainerId);
+            const [trainerRow] = await db
+              .select({ id: trainers.id, isActive: trainers.isActive })
+              .from(trainers)
+              .where(and(eq(trainers.id, tid), eq(trainers.tenantId, tenantId)))
+              .limit(1);
+            if (!trainerRow || !trainerRow.isActive) {
+              return { ok: false, error: 'Selected trainer must be active in this gym.' };
+            }
+            assignedTrainerId = trainerRow.id;
+          }
+        }
+
+        const nextDob = String(payload.dob ?? member.dob).trim() || member.dob;
+        const nextGender = String(payload.gender ?? member.gender).trim() || member.gender;
+        const nextAddress = String(payload.address ?? member.address).trim();
+        const nextEmergency = String(payload.emergencyContact ?? member.emergencyContact).trim();
+        const nextGoals = String(payload.goals ?? member.goals).trim();
+        const nextHealthNotes = actorMeta.canAccessSensitiveAssessments
+          ? String(payload.healthNotes ?? member.healthNotes).trim()
+          : member.healthNotes;
+
+        const [updated] = await db
+          .update(members)
+          .set({
+            fullName,
+            phone,
+            email,
+            dob: nextDob,
+            gender: nextGender,
+            address: nextAddress,
+            emergencyContact: nextEmergency,
+            goals: nextGoals,
+            healthNotes: nextHealthNotes,
+            branchId: targetBranch.id,
+            assignedTrainerId,
+            qrToken: `${tenant.slug.toUpperCase()}:${member.memberCode}:${targetBranch.code}`,
+          })
+          .where(and(eq(members.id, member.id), eq(members.tenantId, tenantId)))
+          .returning();
+
+        // Keep linked member login account in sync without escalating roles
+        await db
+          .update(users)
+          .set({ name: fullName, phone, email, branchId: targetBranch.id })
+          .where(
+            and(
+              eq(users.tenantId, tenantId),
+              eq(users.role, 'member'),
+              sql`LOWER(${users.email}) = LOWER(${member.email})`,
+            ),
+          );
+
+        await db.insert(auditLogs).values({
+          tenantId,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'MEMBER_UPDATED',
+          entityType: 'Member',
+          entityId: member.memberCode,
+          details: `Updated profile for ${fullName} (trainerId: ${assignedTrainerId ?? 'none'}, branch: ${targetBranch.name}).`,
+        });
+
+        return { ok: true, member: updated };
+      }
+
+      case 'reset_member_password': {
+        const memberId = Number(payload.memberId);
+        const newPassword = String(payload.newPassword ?? '');
+        const passCheck = validatePassword(newPassword);
+        if (!passCheck.ok) {
+          return { ok: false, error: passCheck.error ?? 'Password must be at least 8 characters.' };
+        }
+
+        const [member] = await db
+          .select()
+          .from(members)
+          .where(and(eq(members.id, memberId), eq(members.tenantId, tenantId)))
+          .limit(1);
+        if (!member) return { ok: false, error: 'Member not found.' };
+
+        const perm = canResetMemberPassword({
+          actorRole,
+          actorBranchId,
+          targetMemberBranchId: member.branchId,
+        });
+        if (!perm.ok) {
+          return { ok: false, error: perm.error };
+        }
+
+        const email = normalizeEmail(member.email);
+        if (!isValidEmail(email)) {
+          return { ok: false, error: 'Member does not have a valid login email on file.' };
+        }
+
+        const passwordHash = hashPassword(newPassword);
+        const [existingUser] = await db
+          .select({ id: users.id, role: users.role })
+          .from(users)
+          .where(sql`LOWER(${users.email}) = LOWER(${email})`)
+          .limit(1);
+
+        if (existingUser) {
+          if (existingUser.role !== 'member') {
+            return {
+              ok: false,
+              error: 'Cannot reset a staff/admin account password from member profile.',
+            };
+          }
+          await db
+            .update(users)
+            .set({ passwordHash, branchId: member.branchId, name: member.fullName, phone: member.phone })
+            .where(eq(users.id, existingUser.id));
+        } else {
+          await db.insert(users).values({
+            uid: `local:${crypto.randomUUID()}`,
+            tenantId,
+            branchId: member.branchId,
+            name: member.fullName,
+            email,
+            phone: member.phone,
+            role: 'member',
+            passwordHash,
+          });
+        }
+
+        await db.insert(auditLogs).values({
+          tenantId,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'MEMBER_PASSWORD_RESET',
+          entityType: 'Member',
+          entityId: member.memberCode,
+          details: `Password reset for member ${member.fullName} (${email}).`,
         });
 
         return { ok: true };
@@ -1373,6 +1602,47 @@ export async function executeWorkspaceMutation(
           return { ok: false, error: 'Forbidden: You can only schedule sessions in your assigned branch.' };
         }
 
+        let actorTrainerId: number | null = null;
+        if (actorRole === 'trainer') {
+          const [actorUser] = await db
+            .select({ name: users.name })
+            .from(users)
+            .where(sql`LOWER(${users.email}) = LOWER(${actor.email})`)
+            .limit(1);
+          if (actorUser) {
+            const [matchedTrainer] = await db
+              .select({ id: trainers.id })
+              .from(trainers)
+              .where(
+                and(
+                  eq(trainers.tenantId, tenantId),
+                  sql`LOWER(${trainers.fullName}) = LOWER(${actorUser.name})`,
+                ),
+              )
+              .limit(1);
+            actorTrainerId = matchedTrainer?.id ?? null;
+          }
+        }
+        const memberPurchases = await db
+          .select({
+            memberId: ptPurchases.memberId,
+            trainerId: ptPurchases.trainerId,
+            status: ptPurchases.status,
+          })
+          .from(ptPurchases)
+          .where(and(eq(ptPurchases.tenantId, tenantId), eq(ptPurchases.memberId, member.id)));
+        const pairCheck = canSchedulePtSessionForPair({
+          actorRole,
+          actorTrainerId,
+          requestedTrainerId: trainer.id,
+          member,
+          memberPurchases,
+          sessionType,
+        });
+        if (!pairCheck.ok) {
+          return { ok: false, error: pairCheck.error };
+        }
+
         const existing = await db
           .select()
           .from(ptSessions)
@@ -1462,6 +1732,24 @@ export async function executeWorkspaceMutation(
               .set({ remainingSessions: nextRem })
               .where(eq(ptPurchases.id, purchase.id));
           }
+        }
+
+        // Keep trainers.sessionsDelivered synced in the database as well
+        if (session.status !== nextStatus) {
+          const [{ n: completedCount }] = await db
+            .select({ n: count() })
+            .from(ptSessions)
+            .where(
+              and(
+                eq(ptSessions.tenantId, tenantId),
+                eq(ptSessions.trainerId, session.trainerId),
+                eq(ptSessions.status, 'Completed'),
+              ),
+            );
+          await db
+            .update(trainers)
+            .set({ sessionsDelivered: Number(completedCount ?? 0) })
+            .where(and(eq(trainers.id, session.trainerId), eq(trainers.tenantId, tenantId)));
         }
 
         return { ok: true };

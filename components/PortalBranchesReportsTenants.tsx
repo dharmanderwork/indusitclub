@@ -25,6 +25,7 @@ import type {
 } from '@/lib/types';
 import { formatInr } from '@/lib/gym-rules';
 import { QrPass } from './QrPass';
+import { AttendanceCalendarView } from './AttendanceCalendarView';
 
 /* 1. Branches, Plans & Public Website CMS */
 interface BranchesCmsProps {
@@ -1299,6 +1300,14 @@ export function PortalMemberHomeView({
           </div>
         </section>
       </div>
+
+      {/* Interactive Check-in / Check-out Calendar & Daily Workout Time */}
+      <AttendanceCalendarView
+        attendance={memberAttendance}
+        branches={branches}
+        homeBranchId={member.branchId}
+        title="My attendance & workout time calendar"
+      />
     </div>
   );
 }

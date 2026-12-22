@@ -187,3 +187,43 @@ export async function authenticateUserWithPassword(params: {
 
   return { ok: true, user: toSafeUser(row) };
 }
+
+export async function changeOwnPassword(params: {
+  userId: number;
+  currentPassword: string;
+  newPassword: string;
+}): Promise<{ ok: true } | { ok: false; error: string; status: number }> {
+  await ensureAuthSchema();
+  const currentPassword = String(params.currentPassword ?? '');
+  const newPassword = String(params.newPassword ?? '');
+
+  if (!currentPassword) {
+    return { ok: false, error: 'Please enter your current password.', status: 400 };
+  }
+  const passCheck = validatePassword(newPassword);
+  if (!passCheck.ok) {
+    return { ok: false, error: passCheck.error ?? 'Invalid new password.', status: 400 };
+  }
+  if (currentPassword === newPassword) {
+    return { ok: false, error: 'New password must be different from your current password.', status: 400 };
+  }
+
+  const [row] = await db
+    .select({ id: users.id, passwordHash: users.passwordHash })
+    .from(users)
+    .where(eq(users.id, params.userId))
+    .limit(1);
+
+  if (!row || !verifyPassword(currentPassword, row.passwordHash ?? '')) {
+    return { ok: false, error: 'Current password is incorrect.', status: 400 };
+  }
+
+  const nextHash = hashPassword(newPassword);
+  await db
+    .update(users)
+    .set({ passwordHash: nextHash })
+    .where(eq(users.id, row.id));
+
+  return { ok: true };
+}
+

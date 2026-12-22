@@ -2,18 +2,18 @@
 
 import { useMemo, useState } from 'react';
 import {
-  ClipboardCheck,
+  CheckCircle2,
   Download,
   FileText,
   Plus,
   Printer,
   QrCode,
   Search,
-  Snowflake,
   X,
 } from 'lucide-react';
 import type {
   AssessmentRecord,
+  AttendanceRecordItem,
   BranchRecord,
   InvoiceRecord,
   LeadRecord,
@@ -21,6 +21,8 @@ import type {
   MembershipPlanRecord,
   PaymentRecord,
   PtPackageRecord,
+  PtPurchaseRecord,
+  PtSessionRecord,
   TenantRecord,
   TrainerRecord,
   UserRole,
@@ -29,10 +31,11 @@ import {
   calculateGstInvoice,
   canApprovePendingMember,
   formatInr,
+  isLeadConverted,
   isWebsiteSignupMember,
   resolveMemberRegistrationStatus,
 } from '@/lib/gym-rules';
-import { QrPass } from './QrPass';
+import { PortalMemberProfilePage } from './PortalMemberProfilePage';
 
 interface MembersViewProps {
   actorRole?: UserRole;
@@ -44,18 +47,27 @@ interface MembersViewProps {
   members: MemberRecord[];
   leads: LeadRecord[];
   invoices: InvoiceRecord[];
+  payments?: PaymentRecord[];
+  attendance?: AttendanceRecordItem[];
+  ptPurchases?: PtPurchaseRecord[];
+  ptSessions?: PtSessionRecord[];
   assessments?: AssessmentRecord[];
   canAccessSensitiveAssessments?: boolean;
   canRegisterMember?: boolean;
+  canEditMember?: boolean;
+  canResetMemberPassword?: boolean;
   canFreezeOrRenew?: boolean;
   canViewLeads?: boolean;
   canExportData?: boolean;
   canViewBillingSummary?: boolean;
   canApproveWebsiteMember?: boolean;
   canApproveDeskMember?: boolean;
+  isBranchLocked?: boolean;
   onOpenAssessments?: (memberId: number) => void;
   onRegisterMember: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string; warning?: string }>;
   onApproveMember?: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string; warning?: string }>;
+  onUpdateMember?: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
+  onResetMemberPassword?: (payload: { memberId: number; newPassword: string }) => Promise<{ ok: boolean; error?: string }>;
   onFreezeOrRenew: (payload: {
     memberId: number;
     mode: 'freeze' | 'renew';
@@ -74,26 +86,36 @@ export function PortalMembersView({
   members,
   leads,
   invoices,
+  payments = [],
+  attendance = [],
+  ptPurchases = [],
+  ptSessions = [],
   assessments = [],
   canAccessSensitiveAssessments = true,
   canRegisterMember = true,
+  canEditMember = false,
+  canResetMemberPassword = false,
   canFreezeOrRenew = true,
   canViewLeads = true,
   canExportData = true,
   canViewBillingSummary = true,
   canApproveWebsiteMember = false,
   canApproveDeskMember = false,
+  isBranchLocked = false,
   onOpenAssessments,
   onRegisterMember,
   onApproveMember,
+  onUpdateMember,
+  onResetMemberPassword,
   onFreezeOrRenew,
 }: MembersViewProps) {
   const [tab, setTab] = useState<'members' | 'approvals' | 'leads'>('members');
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('All');
   const [showRegister, setShowRegister] = useState(false);
-  const [selectedMember, setSelectedMember] = useState<MemberRecord | null>(null);
+  const [selectedMemberId, setSelectedMemberId] = useState<number | null>(null);
   const [approvingMember, setApprovingMember] = useState<MemberRecord | null>(null);
+  const [convertingLeadId, setConvertingLeadId] = useState<number | null>(null);
   const [noticeMsg, setNoticeMsg] = useState('');
 
   // Register form state
@@ -125,10 +147,10 @@ export function PortalMembersView({
   const [approveError, setApproveError] = useState('');
   const [approveBusy, setApproveBusy] = useState(false);
 
-  // Freeze / Renew state
-  const [freezeDays, setFreezeDays] = useState(14);
-  const [freezeReason, setFreezeReason] = useState('');
-  const [memberActionMsg, setMemberActionMsg] = useState('');
+  const selectedMember = useMemo(
+    () => (selectedMemberId !== null ? members.find((m) => m.id === selectedMemberId) ?? null : null),
+    [selectedMemberId, members],
+  );
 
   const isDeskRegistration = resolveMemberRegistrationStatus(actorRole) === 'Pending Approval';
   const activeTrainers = useMemo(() => trainers.filter((t) => t.isActive && t.roleType === 'Trainer'), [trainers]);
@@ -218,11 +240,13 @@ export function PortalMembersView({
         paidNowInr,
         goals,
         healthNotes,
+        leadId: convertingLeadId ?? undefined,
       });
       if (!res.ok) {
         setFormError(res.error ?? 'Could not register member.');
       } else {
         setShowRegister(false);
+        setConvertingLeadId(null);
         setFullName('');
         setPhone('');
         setEmail('');
@@ -277,6 +301,35 @@ export function PortalMembersView({
       setNoticeMsg(`Approved and activated ${approvingMember.fullName}.`);
       setApprovingMember(null);
     }
+  }
+
+  // Full-page Member Profile view (replaces popup dialog)
+  if (selectedMember) {
+    return (
+      <PortalMemberProfilePage
+        actorRole={actorRole}
+        member={selectedMember}
+        branches={branches}
+        trainers={trainers}
+        attendance={attendance}
+        invoices={invoices}
+        payments={payments}
+        ptPurchases={ptPurchases}
+        ptSessions={ptSessions}
+        assessments={assessments}
+        canAccessSensitiveAssessments={canAccessSensitiveAssessments}
+        canFreezeOrRenew={canFreezeOrRenew}
+        canViewBillingSummary={canViewBillingSummary}
+        canEditMember={canEditMember}
+        canResetMemberPassword={canResetMemberPassword}
+        isBranchLocked={isBranchLocked}
+        onBack={() => setSelectedMemberId(null)}
+        onOpenAssessments={onOpenAssessments}
+        onFreezeOrRenew={onFreezeOrRenew}
+        onUpdateMember={onUpdateMember}
+        onResetMemberPassword={onResetMemberPassword}
+      />
+    );
   }
 
   return (
@@ -487,7 +540,7 @@ export function PortalMembersView({
                         className={`font-medium ${
                           member.status === 'Active'
                             ? 'text-[#16A34A]'
-                            : member.status === 'Frozen'
+                            : member.status === 'Frozen' || member.status === 'Pending Approval'
                               ? 'text-[#D97706]'
                               : 'text-[#DC2626]'
                         }`}
@@ -498,10 +551,7 @@ export function PortalMembersView({
                     <td className="py-3.5 px-4 text-right">
                       <button
                         type="button"
-                        onClick={() => {
-                          setSelectedMember(member);
-                          setMemberActionMsg('');
-                        }}
+                        onClick={() => setSelectedMemberId(member.id)}
                         className="mainline-btn-outline inline-flex h-9 items-center gap-1.5 rounded-[10px] px-3 text-[12px] font-medium whitespace-nowrap"
                       >
                         <QrCode className="h-3.5 w-3.5" />
@@ -515,38 +565,58 @@ export function PortalMembersView({
           </div>
         </div>
       ) : (
-        <div className="mainline-surface rounded-[16px] divide-y divide-black/[0.06]">
+        <div className="liquid-glass-card rounded-[16px] divide-y divide-black/[0.06]">
           {leads.length === 0 ? (
             <p className="p-6 text-[13px] text-[#737373]">
               No leads captured yet. Submissions from the public website appear here automatically.
             </p>
           ) : (
-            leads.map((lead) => (
-              <div
-                key={lead.id}
-                className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-              >
-                <div>
-                  <p className="text-[14px] font-medium text-black">{lead.fullName}</p>
-                  <p className="text-[12px] text-[#737373] tabular-nums">
-                    {lead.phone} · {lead.email} · {lead.preferredBranch} · {lead.interestedPlan}
-                  </p>
-                  {lead.notes && <p className="mt-1 text-[12px] text-[#262626]">{lead.notes}</p>}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFullName(lead.fullName);
-                    setPhone(lead.phone);
-                    setEmail(lead.email);
-                    setShowRegister(true);
-                  }}
-                  className="mainline-btn-primary h-9 rounded-[10px] px-3.5 text-[12px] font-medium whitespace-nowrap self-start sm:self-center"
+            leads.map((lead) => {
+              const converted = isLeadConverted(lead);
+              return (
+                <div
+                  key={lead.id}
+                  className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                 >
-                  Convert to member
-                </button>
-              </div>
-            ))
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-[14px] font-medium text-black">{lead.fullName}</p>
+                      <span
+                        className={`text-[11px] font-semibold ${
+                          converted ? 'text-[#16A34A]' : 'text-[#2667FF]'
+                        }`}
+                      >
+                        {converted ? 'Converted' : lead.status}
+                      </span>
+                    </div>
+                    <p className="text-[12px] text-[#737373] tabular-nums">
+                      {lead.phone} · {lead.email} · {lead.preferredBranch} · {lead.interestedPlan}
+                    </p>
+                    {lead.notes && <p className="mt-1 text-[12px] text-[#262626]">{lead.notes}</p>}
+                  </div>
+                  {converted ? (
+                    <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#16A34A] whitespace-nowrap self-start sm:self-center">
+                      <CheckCircle2 className="h-4 w-4" />
+                      Already converted
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConvertingLeadId(lead.id);
+                        setFullName(lead.fullName);
+                        setPhone(lead.phone);
+                        setEmail(lead.email);
+                        setShowRegister(true);
+                      }}
+                      className="mainline-btn-primary h-9 rounded-[10px] px-3.5 text-[12px] font-medium whitespace-nowrap self-start sm:self-center"
+                    >
+                      Convert to member
+                    </button>
+                  )}
+                </div>
+              );
+            })
           )}
         </div>
       )}
@@ -572,7 +642,10 @@ export function PortalMembersView({
               </div>
               <button
                 type="button"
-                onClick={() => setShowRegister(false)}
+                onClick={() => {
+                  setShowRegister(false);
+                  setConvertingLeadId(null);
+                }}
                 aria-label="Close registration dialog"
                 className="flex h-10 w-10 items-center justify-center rounded-[10px] mainline-btn-outline"
               >
@@ -581,6 +654,10 @@ export function PortalMembersView({
             </div>
 
             <form onSubmit={handleRegisterSubmit} className="space-y-4">
+              <div className="form-section-card space-y-3">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#737373]">
+                  Personal &amp; login details
+                </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="reg-name" className="block text-[12px] font-medium text-[#24292F] mb-1">
@@ -653,18 +730,18 @@ export function PortalMembersView({
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Min 8 chars for member sign-in"
-                    className="w-full h-10 rounded-[10px] border border-black/15 px-3 text-[14px] focus:border-[#2667FF] focus:outline-none"
+                    className="mainline-input"
                   />
                 </div>
                 <div>
-                  <label htmlFor="reg-trainer" className="block text-[12px] font-medium text-[#24292F] mb-1">
+                  <label htmlFor="reg-trainer" className="mainline-label">
                     Assign trainer (optional)
                   </label>
                   <select
                     id="reg-trainer"
                     value={assignedTrainerId}
                     onChange={(e) => setAssignedTrainerId(e.target.value)}
-                    className="w-full h-10 rounded-[10px] border border-black/15 px-3 text-[14px] bg-white focus:border-[#2667FF] focus:outline-none"
+                    className="mainline-input"
                   >
                     <option value="">No trainer yet</option>
                     {activeTrainers.map((t) => (
@@ -674,6 +751,7 @@ export function PortalMembersView({
                     ))}
                   </select>
                 </div>
+              </div>
               </div>
 
               {ptPackages.length > 0 && assignedTrainerId && (
@@ -833,7 +911,10 @@ export function PortalMembersView({
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowRegister(false)}
+                  onClick={() => {
+                    setShowRegister(false);
+                    setConvertingLeadId(null);
+                  }}
                   className="mainline-btn-outline h-10 rounded-[12px] px-4 text-[14px] font-medium"
                 >
                   Cancel
@@ -883,127 +964,129 @@ export function PortalMembersView({
             </div>
 
             <form onSubmit={handleApproveSubmit} className="space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="app-branch" className="block text-[12px] font-medium text-[#24292F] mb-1">
-                    Branch
-                  </label>
-                  <select
-                    id="app-branch"
-                    value={String(approveBranchId)}
-                    onChange={(e) => setApproveBranchId(Number(e.target.value))}
-                    className="w-full h-10 rounded-[10px] border border-black/15 bg-white px-3 text-[13px]"
-                  >
-                    {branches.map((b) => (
-                      <option key={b.id} value={String(b.id)}>
-                        {b.name}
-                      </option>
-                    ))}
-                  </select>
+              <div className="form-section-card space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="app-branch" className="mainline-label">
+                      Branch
+                    </label>
+                    <select
+                      id="app-branch"
+                      value={String(approveBranchId)}
+                      onChange={(e) => setApproveBranchId(Number(e.target.value))}
+                      className="mainline-input"
+                    >
+                      {branches.map((b) => (
+                        <option key={b.id} value={String(b.id)}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="app-plan" className="mainline-label">
+                      Membership plan
+                    </label>
+                    <select
+                      id="app-plan"
+                      value={String(approvePlanId)}
+                      onChange={(e) => setApprovePlanId(Number(e.target.value))}
+                      className="mainline-input"
+                    >
+                      {plans.map((p) => (
+                        <option key={p.id} value={String(p.id)}>
+                          {p.name} ({formatInr(p.priceInr)})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
-                <div>
-                  <label htmlFor="app-plan" className="block text-[12px] font-medium text-[#24292F] mb-1">
-                    Membership plan
-                  </label>
-                  <select
-                    id="app-plan"
-                    value={String(approvePlanId)}
-                    onChange={(e) => setApprovePlanId(Number(e.target.value))}
-                    className="w-full h-10 rounded-[10px] border border-black/15 bg-white px-3 text-[13px]"
-                  >
-                    {plans.map((p) => (
-                      <option key={p.id} value={String(p.id)}>
-                        {p.name} ({formatInr(p.priceInr)})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="app-phone" className="block text-[12px] font-medium text-[#24292F] mb-1">
-                    Phone number
-                  </label>
-                  <input
-                    id="app-phone"
-                    value={approvePhone}
-                    onChange={(e) => setApprovePhone(e.target.value)}
-                    className="w-full h-10 rounded-[10px] border border-black/15 px-3 text-[13px]"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="app-phone" className="mainline-label">
+                      Phone number
+                    </label>
+                    <input
+                      id="app-phone"
+                      value={approvePhone}
+                      onChange={(e) => setApprovePhone(e.target.value)}
+                      className="mainline-input"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="app-trainer" className="mainline-label">
+                      Assigned trainer (optional)
+                    </label>
+                    <select
+                      id="app-trainer"
+                      value={approveTrainerId}
+                      onChange={(e) => setApproveTrainerId(e.target.value)}
+                      className="mainline-input"
+                    >
+                      <option value="">No trainer</option>
+                      {activeTrainers.map((t) => (
+                        <option key={t.id} value={String(t.id)}>
+                          {t.fullName}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
-                <div>
-                  <label htmlFor="app-trainer" className="block text-[12px] font-medium text-[#24292F] mb-1">
-                    Assigned trainer (optional)
-                  </label>
-                  <select
-                    id="app-trainer"
-                    value={approveTrainerId}
-                    onChange={(e) => setApproveTrainerId(e.target.value)}
-                    className="w-full h-10 rounded-[10px] border border-black/15 bg-white px-3 text-[13px]"
-                  >
-                    <option value="">No trainer</option>
-                    {activeTrainers.map((t) => (
-                      <option key={t.id} value={String(t.id)}>
-                        {t.fullName}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
 
-              {ptPackages.length > 0 && approveTrainerId && (
-                <div>
-                  <label htmlFor="app-pt-pkg" className="block text-[12px] font-medium text-[#24292F] mb-1">
-                    PT package (optional)
-                  </label>
-                  <select
-                    id="app-pt-pkg"
-                    value={approvePtPackageId}
-                    onChange={(e) => setApprovePtPackageId(e.target.value)}
-                    className="w-full h-10 rounded-[10px] border border-black/15 bg-white px-3 text-[13px]"
-                  >
-                    <option value="">No PT package</option>
-                    {ptPackages.map((pkg) => (
-                      <option key={pkg.id} value={String(pkg.id)}>
-                        {pkg.name} ({pkg.sessionsCount} sessions · {formatInr(pkg.priceInr)})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
+                {ptPackages.length > 0 && approveTrainerId && (
+                  <div>
+                    <label htmlFor="app-pt-pkg" className="mainline-label">
+                      PT package (optional)
+                    </label>
+                    <select
+                      id="app-pt-pkg"
+                      value={approvePtPackageId}
+                      onChange={(e) => setApprovePtPackageId(e.target.value)}
+                      className="mainline-input"
+                    >
+                      <option value="">No PT package</option>
+                      {ptPackages.map((pkg) => (
+                        <option key={pkg.id} value={String(pkg.id)}>
+                          {pkg.name} ({pkg.sessionsCount} sessions · {formatInr(pkg.priceInr)})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="app-mode" className="block text-[12px] font-medium text-[#24292F] mb-1">
-                    Payment mode
-                  </label>
-                  <select
-                    id="app-mode"
-                    value={approveMode}
-                    onChange={(e) => setApproveMode(e.target.value)}
-                    className="w-full h-10 rounded-[10px] border border-black/15 bg-white px-3 text-[13px]"
-                  >
-                    {['UPI', 'Card', 'Cash', 'Bank Transfer'].map((mode) => (
-                      <option key={mode} value={mode}>
-                        {mode}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="app-paid" className="block text-[12px] font-medium text-[#24292F] mb-1">
-                    Paid now (INR, optional)
-                  </label>
-                  <input
-                    id="app-paid"
-                    type="number"
-                    min={0}
-                    value={approvePaidNow}
-                    onChange={(e) => setApprovePaidNow(e.target.value)}
-                    placeholder="0 if paying later"
-                    className="w-full h-10 rounded-[10px] border border-black/15 px-3 text-[13px] tabular-nums"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="app-mode" className="mainline-label">
+                      Payment mode
+                    </label>
+                    <select
+                      id="app-mode"
+                      value={approveMode}
+                      onChange={(e) => setApproveMode(e.target.value)}
+                      className="mainline-input"
+                    >
+                      {['UPI', 'Card', 'Cash', 'Bank Transfer'].map((mode) => (
+                        <option key={mode} value={mode}>
+                          {mode}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="app-paid" className="mainline-label">
+                      Paid now (INR, optional)
+                    </label>
+                    <input
+                      id="app-paid"
+                      type="number"
+                      min={0}
+                      value={approvePaidNow}
+                      onChange={(e) => setApprovePaidNow(e.target.value)}
+                      placeholder="0 if paying later"
+                      className="mainline-input tabular-nums"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -1034,195 +1117,7 @@ export function PortalMembersView({
         </div>
       )}
 
-      {/* Member Profile & QR Pass Drawer */}
-      {selectedMember && (
-        <div
-          className="fixed inset-0 z-50 flex justify-end bg-black/35"
-          role="dialog"
-          aria-label={`Profile for ${selectedMember.fullName}`}
-        >
-          <div className="w-full max-w-md bg-white h-full overflow-y-auto p-6 shadow-2xl space-y-5">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="font-mono text-[12px] text-[#737373]">{selectedMember.memberCode}</p>
-                <h2 className="font-display text-[22px] font-semibold tracking-[-0.025em] text-black">
-                  {selectedMember.fullName}
-                </h2>
-                <p className="text-[13px] text-[#24292F]">
-                  {selectedMember.planName} · {selectedMember.status}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedMember(null)}
-                aria-label="Close member drawer"
-                className="flex h-10 w-10 items-center justify-center rounded-[10px] mainline-btn-outline"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="flex justify-center py-2">
-              <QrPass value={selectedMember.qrToken} label={selectedMember.fullName} />
-            </div>
-
-            <div className="grid grid-cols-2 gap-3 text-[13px] border-t border-b border-black/[0.08] py-4 tabular-nums">
-              <div>
-                <p className="text-[12px] text-[#737373]">Phone</p>
-                <p className="font-medium text-black">{selectedMember.phone}</p>
-              </div>
-              <div>
-                <p className="text-[12px] text-[#737373]">Validity</p>
-                <p className="font-medium text-black">{selectedMember.endDate}</p>
-              </div>
-              <div>
-                <p className="text-[12px] text-[#737373]">Body Metrics</p>
-                <p className="font-medium text-black">
-                  {selectedMember.weightKg} kg · {selectedMember.bodyFatPct}% BF
-                </p>
-              </div>
-              {canViewBillingSummary ? (
-                <div>
-                  <p className="text-[12px] text-[#737373]">Invoices</p>
-                  <p className="font-medium text-black">
-                    {invoices.filter((i) => i.memberId === selectedMember.id).length} issued
-                  </p>
-                </div>
-              ) : (
-                <div>
-                  <p className="text-[12px] text-[#737373]">Home branch</p>
-                  <p className="font-medium text-black">
-                    {branchMap.get(selectedMember.branchId) ?? 'Studio'}
-                  </p>
-                </div>
-              )}
-            </div>
-
-            <div className="rounded-[12px] border border-[#E5E5E5] bg-[#FAFAFA] p-3.5 space-y-2">
-              <div className="flex items-center justify-between text-[12px]">
-                <span className="font-medium text-[#737373]">PAR-Q Clearance</span>
-                <span
-                  className={`font-semibold ${
-                    assessments.find(
-                      (a) => a.memberId === selectedMember.id && a.assessmentType === 'PARQ',
-                    )?.medicalClearanceStatus === 'Requires Medical Clearance'
-                      ? 'text-amber-700'
-                      : assessments.find(
-                            (a) => a.memberId === selectedMember.id && a.assessmentType === 'PARQ',
-                          )?.medicalClearanceStatus === 'Cleared'
-                        ? 'text-emerald-700'
-                        : 'text-black'
-                  }`}
-                >
-                  {assessments.find(
-                    (a) => a.memberId === selectedMember.id && a.assessmentType === 'PARQ',
-                  )?.medicalClearanceStatus ?? 'Pending'}
-                </span>
-              </div>
-              {canAccessSensitiveAssessments && onOpenAssessments ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onOpenAssessments(selectedMember.id);
-                    setSelectedMember(null);
-                  }}
-                  className="mainline-btn-primary flex w-full items-center justify-center gap-2 rounded-[10px] h-9 text-[13px] font-medium"
-                >
-                  <ClipboardCheck className="h-4 w-4" />
-                  Open Assessments, PAR-Q &amp; Fitness Tests
-                </button>
-              ) : (
-                <p className="text-[11px] text-[#737373]">
-                  Detailed medical answers and fitness tests are restricted for Front Desk role.
-                </p>
-              )}
-            </div>
-
-            <div>
-              <p className="text-[12px] font-medium text-[#737373]">
-                {canAccessSensitiveAssessments
-                  ? 'Goals & Restricted Health Notes'
-                  : 'Fitness Goals'}
-              </p>
-              <p className="mt-1 text-[13px] text-black">{selectedMember.goals}</p>
-              {canAccessSensitiveAssessments && selectedMember.healthNotes && (
-                <p className="mt-1 text-[12px] text-[#24292F]">{selectedMember.healthNotes}</p>
-              )}
-            </div>
-
-            {canFreezeOrRenew && (
-            <div className="rounded-[12px] bg-[#FAFAFA] border border-black/[0.08] p-4 space-y-3">
-              <div className="flex items-center gap-2 text-[13px] font-semibold text-black">
-                <Snowflake className="h-4 w-4 text-[#2667FF]" />
-                <span>Freeze or extend membership (SRS Rule 1)</span>
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                <input
-                  type="number"
-                  min={1}
-                  max={180}
-                  aria-label="Days to freeze or extend"
-                  value={freezeDays}
-                  onChange={(e) => setFreezeDays(Number(e.target.value))}
-                  className="h-10 rounded-[10px] border border-black/15 bg-white px-3 text-[13px] tabular-nums"
-                />
-                <input
-                  type="text"
-                  aria-label="Reason"
-                  value={freezeReason}
-                  onChange={(e) => setFreezeReason(e.target.value)}
-                  placeholder="Reason (travel, injury...)"
-                  className="col-span-2 h-10 rounded-[10px] border border-black/15 bg-white px-3 text-[13px]"
-                />
-              </div>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const res = await onFreezeOrRenew({
-                      memberId: selectedMember.id,
-                      mode: 'freeze',
-                      days: freezeDays,
-                      reason: freezeReason || 'Member travel hold',
-                    });
-                    setMemberActionMsg(
-                      res.ok
-                        ? `Membership frozen and end date extended by ${freezeDays} days.`
-                        : res.error ?? 'Action failed.',
-                    );
-                  }}
-                  className="mainline-btn-outline flex-1 h-10 rounded-[10px] text-[13px] font-medium"
-                >
-                  Freeze (+{freezeDays}d)
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const res = await onFreezeOrRenew({
-                      memberId: selectedMember.id,
-                      mode: 'renew',
-                      days: 30,
-                      reason: freezeReason || '30-day renewal',
-                    });
-                    setMemberActionMsg(
-                      res.ok ? 'Membership reactivated and extended by 30 days.' : res.error ?? 'Failed.',
-                    );
-                  }}
-                  className="mainline-btn-primary flex-1 h-10 rounded-[10px] text-[13px] font-medium"
-                >
-                  Renew (+30d)
-                </button>
-              </div>
-              {memberActionMsg && (
-                <p role="status" className="text-[12px] font-medium text-[#16A34A]">
-                  {memberActionMsg}
-                </p>
-              )}
-            </div>
-            )}
-          </div>
-        </div>
-      )}
+      {/* Profile & QR now opens full-page via PortalMemberProfilePage above */}
     </div>
   );
 }

@@ -264,6 +264,9 @@ export const ROLE_META: Record<
     canApproveWebsiteMember: boolean;
     canApproveDeskMember: boolean;
     canRegisterMember: boolean;
+    canEditMember: boolean;
+    canAssignTrainer: boolean;
+    canResetMemberPassword: boolean;
     canFreezeOrRenew: boolean;
     canViewLeads: boolean;
     canExportData: boolean;
@@ -295,6 +298,7 @@ export const ROLE_META: Record<
       'branches',
       'team',
       'reports',
+      'profile',
     ],
     mobilePrimaryTabs: ['overview', 'tenants', 'checkin', 'assessments'],
     canOverrideCheckIn: true,
@@ -307,6 +311,9 @@ export const ROLE_META: Record<
     canApproveWebsiteMember: true,
     canApproveDeskMember: true,
     canRegisterMember: true,
+    canEditMember: true,
+    canAssignTrainer: true,
+    canResetMemberPassword: true,
     canFreezeOrRenew: true,
     canViewLeads: true,
     canExportData: true,
@@ -336,6 +343,7 @@ export const ROLE_META: Record<
       'branches',
       'team',
       'reports',
+      'profile',
     ],
     mobilePrimaryTabs: ['overview', 'checkin', 'members', 'assessments'],
     canOverrideCheckIn: true,
@@ -348,6 +356,9 @@ export const ROLE_META: Record<
     canApproveWebsiteMember: true,
     canApproveDeskMember: true,
     canRegisterMember: true,
+    canEditMember: true,
+    canAssignTrainer: true,
+    canResetMemberPassword: true,
     canFreezeOrRenew: true,
     canViewLeads: true,
     canExportData: true,
@@ -376,6 +387,7 @@ export const ROLE_META: Record<
       'consultations',
       'team',
       'reports',
+      'profile',
     ],
     mobilePrimaryTabs: ['overview', 'checkin', 'members', 'assessments'],
     canOverrideCheckIn: true,
@@ -388,6 +400,9 @@ export const ROLE_META: Record<
     canApproveWebsiteMember: true,
     canApproveDeskMember: true,
     canRegisterMember: true,
+    canEditMember: true,
+    canAssignTrainer: true,
+    canResetMemberPassword: true,
     canFreezeOrRenew: true,
     canViewLeads: true,
     canExportData: true,
@@ -406,7 +421,7 @@ export const ROLE_META: Record<
   front_desk: {
     label: 'Front Desk',
     shortLabel: 'Front Desk',
-    allowedSections: ['overview', 'checkin', 'members', 'billing', 'pt', 'consultations', 'team'],
+    allowedSections: ['overview', 'checkin', 'members', 'billing', 'pt', 'consultations', 'team', 'profile'],
     mobilePrimaryTabs: ['overview', 'checkin', 'members', 'billing'],
     canOverrideCheckIn: true,
     canApproveHighRefund: false,
@@ -418,6 +433,9 @@ export const ROLE_META: Record<
     canApproveWebsiteMember: true,
     canApproveDeskMember: false,
     canRegisterMember: true,
+    canEditMember: true,
+    canAssignTrainer: true,
+    canResetMemberPassword: true,
     canFreezeOrRenew: true,
     canViewLeads: true,
     canExportData: false,
@@ -436,7 +454,7 @@ export const ROLE_META: Record<
   trainer: {
     label: 'Trainer',
     shortLabel: 'Trainer',
-    allowedSections: ['overview', 'checkin', 'members', 'assessments', 'pt'],
+    allowedSections: ['overview', 'checkin', 'members', 'assessments', 'pt', 'profile'],
     mobilePrimaryTabs: ['overview', 'checkin', 'assessments', 'pt'],
     canOverrideCheckIn: false,
     canApproveHighRefund: false,
@@ -448,6 +466,9 @@ export const ROLE_META: Record<
     canApproveWebsiteMember: false,
     canApproveDeskMember: false,
     canRegisterMember: false,
+    canEditMember: false,
+    canAssignTrainer: false,
+    canResetMemberPassword: false,
     canFreezeOrRenew: false,
     canViewLeads: false,
     canExportData: false,
@@ -466,7 +487,7 @@ export const ROLE_META: Record<
   consultant: {
     label: 'Consultant',
     shortLabel: 'Consultant',
-    allowedSections: ['overview', 'checkin', 'members', 'assessments', 'consultations'],
+    allowedSections: ['overview', 'checkin', 'members', 'assessments', 'consultations', 'profile'],
     mobilePrimaryTabs: ['overview', 'checkin', 'assessments', 'consultations'],
     canOverrideCheckIn: false,
     canApproveHighRefund: false,
@@ -478,6 +499,9 @@ export const ROLE_META: Record<
     canApproveWebsiteMember: false,
     canApproveDeskMember: false,
     canRegisterMember: false,
+    canEditMember: false,
+    canAssignTrainer: false,
+    canResetMemberPassword: false,
     canFreezeOrRenew: false,
     canViewLeads: false,
     canExportData: false,
@@ -496,7 +520,7 @@ export const ROLE_META: Record<
   member: {
     label: 'Member / Trainee',
     shortLabel: 'Member',
-    allowedSections: ['member_home', 'assessments', 'pt', 'consultations'],
+    allowedSections: ['member_home', 'assessments', 'pt', 'consultations', 'profile'],
     mobilePrimaryTabs: ['member_home', 'assessments', 'pt', 'consultations'],
     canOverrideCheckIn: false,
     canApproveHighRefund: false,
@@ -508,6 +532,9 @@ export const ROLE_META: Record<
     canApproveWebsiteMember: false,
     canApproveDeskMember: false,
     canRegisterMember: false,
+    canEditMember: false,
+    canAssignTrainer: false,
+    canResetMemberPassword: false,
     canFreezeOrRenew: false,
     canViewLeads: false,
     canExportData: false,
@@ -533,6 +560,8 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
   super_admin: new Set([
     'register_member',
     'approve_member',
+    'update_member',
+    'reset_member_password',
     'freeze_or_renew_member',
     'check_in',
     'check_out',
@@ -559,6 +588,8 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
   gym_owner: new Set([
     'register_member',
     'approve_member',
+    'update_member',
+    'reset_member_password',
     'freeze_or_renew_member',
     'check_in',
     'check_out',
@@ -583,6 +614,8 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
   branch_manager: new Set([
     'register_member',
     'approve_member',
+    'update_member',
+    'reset_member_password',
     'freeze_or_renew_member',
     'check_in',
     'check_out',
@@ -600,6 +633,8 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
   front_desk: new Set([
     'register_member',
     'approve_member',
+    'update_member',
+    'reset_member_password',
     'freeze_or_renew_member',
     'check_in',
     'check_out',
@@ -873,3 +908,160 @@ export function getSameDayVisitingBranchId(
   return todaysVisits[0]?.branchId ?? null;
 }
 
+export function computeWorkoutDurationMinutes(
+  checkInIso: string,
+  checkOutIso: string | null | undefined,
+): number {
+  if (!checkOutIso) return 0;
+  const start = Date.parse(checkInIso);
+  const end = Date.parse(checkOutIso);
+  if (Number.isNaN(start) || Number.isNaN(end) || end <= start) return 0;
+  return Math.round((end - start) / 60000);
+}
+
+export function formatDurationMinutes(minutes: number): string {
+  const safe = Math.max(0, Math.round(minutes));
+  if (safe === 0) return '0m';
+  const hours = Math.floor(safe / 60);
+  const rem = safe % 60;
+  if (hours === 0) return `${rem}m`;
+  if (rem === 0) return `${hours}h`;
+  return `${hours}h ${rem}m`;
+}
+
+export interface DailyAttendanceSummary<T> {
+  dateKey: string;
+  records: T[];
+  visitCount: number;
+  totalMinutes: number;
+  hasActiveSession: boolean;
+}
+
+export function groupAttendanceByIstDate<
+  T extends { checkInAt: string; checkOutAt: string | null },
+>(records: T[]): Map<string, DailyAttendanceSummary<T>> {
+  const map = new Map<string, DailyAttendanceSummary<T>>();
+  for (const rec of records) {
+    const key = toIstDateKey(rec.checkInAt);
+    if (!key) continue;
+    const dur = computeWorkoutDurationMinutes(rec.checkInAt, rec.checkOutAt);
+    const existing = map.get(key);
+    if (existing) {
+      existing.records.push(rec);
+      existing.visitCount += 1;
+      existing.totalMinutes += dur;
+      if (!rec.checkOutAt) existing.hasActiveSession = true;
+    } else {
+      map.set(key, {
+        dateKey: key,
+        records: [rec],
+        visitCount: 1,
+        totalMinutes: dur,
+        hasActiveSession: !rec.checkOutAt,
+      });
+    }
+  }
+  for (const summary of map.values()) {
+    summary.records.sort((a, b) => Date.parse(b.checkInAt) - Date.parse(a.checkInAt));
+  }
+  return map;
+}
+
+export function computeLiveTrainerStats<
+  TTrainer extends { id: number; assignedMembersCount: number; sessionsDelivered: number },
+>(
+  trainerList: TTrainer[],
+  memberList: Array<{ id: number; assignedTrainerId: number | null; status: string }>,
+  purchaseList: Array<{ memberId: number; trainerId: number; status: string }>,
+  sessionList: Array<{ trainerId: number; status: string }>,
+): TTrainer[] {
+  return trainerList.map((trainer) => {
+    const uniqueClients = new Set<number>();
+    for (const m of memberList) {
+      if (m.assignedTrainerId === trainer.id && m.status !== 'Closed') {
+        uniqueClients.add(m.id);
+      }
+    }
+    for (const p of purchaseList) {
+      if (p.trainerId === trainer.id && p.status !== 'Cancelled' && p.status !== 'Expired') {
+        uniqueClients.add(p.memberId);
+      }
+    }
+    const completedSessions = sessionList.filter(
+      (s) => s.trainerId === trainer.id && s.status === 'Completed',
+    ).length;
+    return {
+      ...trainer,
+      assignedMembersCount: uniqueClients.size,
+      sessionsDelivered: completedSessions,
+    };
+  });
+}
+
+export function canSchedulePtSessionForPair(params: {
+  actorRole: UserRole;
+  actorTrainerId: number | null;
+  requestedTrainerId: number;
+  member: { id: number; assignedTrainerId: number | null };
+  memberPurchases: Array<{ memberId: number; trainerId: number; status: string }>;
+  sessionType: 'PT' | 'Consultation' | string;
+}): { ok: boolean; error?: string } {
+  if (params.actorRole === 'member') {
+    return { ok: false, error: 'Forbidden: Members cannot schedule PT sessions directly.' };
+  }
+  if (params.actorRole === 'trainer' && params.sessionType !== 'Consultation') {
+    if (!params.actorTrainerId) {
+      return {
+        ok: false,
+        error: 'Your trainer account is not linked to a coach profile yet. Contact your admin.',
+      };
+    }
+    if (params.requestedTrainerId !== params.actorTrainerId) {
+      return {
+        ok: false,
+        error: 'Trainers can only schedule PT sessions under their own coaching profile.',
+      };
+    }
+    const isAssigned =
+      params.member.assignedTrainerId === params.actorTrainerId ||
+      params.memberPurchases.some(
+        (p) =>
+          p.memberId === params.member.id &&
+          p.trainerId === params.actorTrainerId &&
+          p.status !== 'Cancelled' &&
+          p.status !== 'Expired',
+      );
+    if (!isAssigned) {
+      return {
+        ok: false,
+        error: 'Trainers can only create PT sessions for members assigned to them.',
+      };
+    }
+  }
+  return { ok: true };
+}
+
+export function canResetMemberPassword(params: {
+  actorRole: UserRole;
+  actorBranchId: number | null;
+  targetMemberBranchId: number;
+}): { ok: boolean; error?: string } {
+  const meta = ROLE_META[params.actorRole];
+  if (!meta.canResetMemberPassword) {
+    return {
+      ok: false,
+      error: 'Forbidden: Your role cannot reset member passwords.',
+    };
+  }
+  if (meta.isBranchLocked && params.actorBranchId && params.actorBranchId !== params.targetMemberBranchId) {
+    return {
+      ok: false,
+      error: 'Forbidden: You can only reset passwords for members in your assigned branch.',
+    };
+  }
+  return { ok: true };
+}
+
+export function isLeadConverted(lead: { status?: string | null }): boolean {
+  return (lead.status ?? '').trim().toLowerCase() === 'converted';
+}

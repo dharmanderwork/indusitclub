@@ -9,6 +9,7 @@ export type UserRole =
 
 export type MemberStatus =
   | 'Lead'
+  | 'Pending Approval'
   | 'Active'
   | 'Expired'
   | 'Frozen'
@@ -29,7 +30,8 @@ export type PortalSection =
   | 'reports'
   | 'team'
   | 'tenants'
-  | 'member_home';
+  | 'member_home'
+  | 'profile';
 
 export interface TenantRecord {
   id: number;

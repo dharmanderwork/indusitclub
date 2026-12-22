@@ -120,12 +120,34 @@ export function PortalPtAndConsultationsView({
     [ptSessions, isConsult],
   );
 
+  const bookableMembers = useMemo(() => {
+    if (isTrainerView && !isConsult && coachProfile) {
+      const assignedIds = new Set(
+        members.filter((m) => m.assignedTrainerId === coachProfile.id).map((m) => m.id),
+      );
+      for (const p of ptPurchases) {
+        if (p.trainerId === coachProfile.id && p.status !== 'Cancelled' && p.status !== 'Expired') {
+          assignedIds.add(p.memberId);
+        }
+      }
+      return members.filter((m) => assignedIds.has(m.id));
+    }
+    return members;
+  }, [isTrainerView, isConsult, coachProfile, members, ptPurchases]);
+
+  const effectiveTrainerList = useMemo(() => {
+    if (isTrainerView && !isConsult && coachProfile) {
+      return [coachProfile];
+    }
+    return staffList;
+  }, [isTrainerView, isConsult, coachProfile, staffList]);
+
   const defaultBranchId =
     isMemberView && visitingBranch
       ? visitingBranch.id
       : homeBranch?.id ?? branches[0]?.id ?? 1;
-  const defaultMemberId = isMemberView && currentMember ? currentMember.id : members[0]?.id ?? 1;
-  const defaultTrainerId = staffList[0]?.id ?? trainers[0]?.id ?? 1;
+  const defaultMemberId = isMemberView && currentMember ? currentMember.id : bookableMembers[0]?.id ?? 0;
+  const defaultTrainerId = effectiveTrainerList[0]?.id ?? coachProfile?.id ?? staffList[0]?.id ?? 1;
   const todayIst = toIstDateKey(new Date().toISOString()) || '2026-12-14';
 
   const [pickedMemberId, setPickedMemberId] = useState<number | null>(null);
@@ -143,7 +165,7 @@ export function PortalPtAndConsultationsView({
   const effectiveMemberId =
     isMemberView && currentMember
       ? currentMember.id
-      : pickedMemberId && members.some((m) => m.id === pickedMemberId)
+      : pickedMemberId && bookableMembers.some((m) => m.id === pickedMemberId)
         ? pickedMemberId
         : defaultMemberId;
   const effectiveBranchId =
@@ -151,9 +173,16 @@ export function PortalPtAndConsultationsView({
       ? pickedBranchId
       : defaultBranchId;
   const effectiveTrainerId =
-    pickedTrainerId && staffList.some((t) => t.id === pickedTrainerId)
-      ? pickedTrainerId
-      : defaultTrainerId;
+    isTrainerView && !isConsult && coachProfile
+      ? coachProfile.id
+      : pickedTrainerId && effectiveTrainerList.some((t) => t.id === pickedTrainerId)
+        ? pickedTrainerId
+        : defaultTrainerId;
+
+  const selectedMemberObj = bookableMembers.find((m) => m.id === effectiveMemberId);
+  const selectedMemberPrimaryTrainer = selectedMemberObj?.assignedTrainerId
+    ? trainers.find((t) => t.id === selectedMemberObj.assignedTrainerId)
+    : undefined;
 
   const activePurchaseForMember = ptPurchases.find(
     (p) => p.memberId === effectiveMemberId && p.remainingSessions > 0,
@@ -258,9 +287,9 @@ export function PortalPtAndConsultationsView({
                 </p>
               </div>
               <div>
-                <p className="text-[11px] text-white/75">Active trainees</p>
+                <p className="text-[11px] text-white/75">Assigned clients</p>
                 <p className="font-display text-[22px] font-semibold text-white">
-                  {members.length}
+                  {coachProfile.assignedMembersCount}
                 </p>
               </div>
             </div>
@@ -350,95 +379,107 @@ export function PortalPtAndConsultationsView({
             Overlap detection prevents double booking the same coach (SRS Rule 4).
           </p>
 
-          <form onSubmit={handleSchedule} className="space-y-3.5">
-            {isMemberView && currentMember ? (
+          <form onSubmit={handleSchedule} className="space-y-4">
+            <div className="form-section-card space-y-3">
+              {isTrainerView && !isConsult && (
+                <p className="text-[11px] font-medium text-[#0550AE]">
+                  Showing only trainees assigned to you. Front desk can assign a substitute trainer if needed.
+                </p>
+              )}
               <div>
-                <p className="block text-[12px] font-medium text-[#24292F] mb-1">Member</p>
-                <div className="flex h-10 items-center justify-between rounded-[10px] border border-black/10 bg-[#FAFAFA] px-3 text-[13px] text-black">
-                  <span className="font-medium">{currentMember.fullName}</span>
-                  <span className="font-mono text-[11px] text-[#737373]">
-                    {currentMember.memberCode}
-                  </span>
-                </div>
-              </div>
-            ) : (
-              <div>
-                <label htmlFor="pt-member" className="block text-[12px] font-medium text-[#24292F] mb-1">
+                <label htmlFor="pt-member" className="mainline-label">
                   Member
                 </label>
-                <select
-                  id="pt-member"
-                  value={String(effectiveMemberId)}
-                  onChange={(e) => setPickedMemberId(Number(e.target.value))}
-                  className="w-full h-10 rounded-[10px] border border-black/15 bg-white px-3 text-[13px]"
-                >
-                  {members.map((m) => (
-                    <option key={m.id} value={String(m.id)}>
-                      {m.fullName} ({m.memberCode})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label htmlFor="pt-trainer" className="block text-[12px] font-medium text-[#24292F] mb-1">
-                  {isConsult ? 'Consultant' : 'Trainer'}
-                </label>
-                <select
-                  id="pt-trainer"
-                  value={String(effectiveTrainerId)}
-                  onChange={(e) => setPickedTrainerId(Number(e.target.value))}
-                  className="w-full h-10 rounded-[10px] border border-black/15 bg-white px-3 text-[13px]"
-                >
-                  {staffList.map((t) => (
-                    <option key={t.id} value={String(t.id)}>
-                      {t.fullName}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label htmlFor="pt-branch" className="block text-[12px] font-medium text-[#24292F] mb-1">
-                  {isConsult ? 'Mode' : 'Studio branch'}
-                </label>
-                {isConsult ? (
-                  <select
-                    id="pt-branch"
-                    value={sessionMode}
-                    onChange={(e) => setSessionMode(e.target.value)}
-                    className="w-full h-10 rounded-[10px] border border-black/15 bg-white px-3 text-[13px]"
-                  >
-                    <option value="In-Person">In-Person</option>
-                    <option value="Video">Video Link</option>
-                    <option value="Phone">Phone</option>
-                  </select>
+                {bookableMembers.length === 0 ? (
+                  <p className="rounded-[10px] border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-[#92400E]">
+                    No assigned trainees found yet. Ask Front Desk or Branch Manager to assign a member to your coaching profile.
+                  </p>
                 ) : (
                   <select
-                    id="pt-branch"
-                    value={String(effectiveBranchId)}
-                    onChange={(e) => setPickedBranchId(Number(e.target.value))}
-                    className="w-full h-10 rounded-[10px] border border-black/15 bg-white px-3 text-[13px]"
+                    id="pt-member"
+                    value={String(effectiveMemberId)}
+                    onChange={(e) => setPickedMemberId(Number(e.target.value))}
+                    className="mainline-input"
                   >
-                    {bookingBranches.map((b) => (
-                      <option key={b.id} value={String(b.id)}>
-                        {b.name}
-                        {isMemberView && visitingBranch && b.id === visitingBranch.id
-                          ? ' (Visiting today)'
-                          : isMemberView && homeBranch && b.id === homeBranch.id
-                            ? ' (Home branch)'
-                            : ''}
+                    {bookableMembers.map((m) => (
+                      <option key={m.id} value={String(m.id)}>
+                        {m.fullName} ({m.memberCode})
                       </option>
                     ))}
                   </select>
                 )}
               </div>
+
+              {!isTrainerView && !isConsult && selectedMemberObj && (
+                <p className="text-[11px] text-[#737373]">
+                  Primary trainer:{' '}
+                  <strong className="text-[#24292F]">
+                    {selectedMemberPrimaryTrainer?.fullName ?? 'Unassigned'}
+                  </strong>{' '}
+                  · You can select any active trainer as a substitute if unavailable.
+                </p>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="pt-trainer" className="mainline-label">
+                    {isConsult ? 'Consultant' : 'Trainer'}
+                  </label>
+                  <select
+                    id="pt-trainer"
+                    disabled={isTrainerView && !isConsult}
+                    value={String(effectiveTrainerId)}
+                    onChange={(e) => setPickedTrainerId(Number(e.target.value))}
+                    className="mainline-input"
+                  >
+                    {effectiveTrainerList.map((t) => (
+                      <option key={t.id} value={String(t.id)}>
+                        {t.fullName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="pt-branch" className="mainline-label">
+                    {isConsult ? 'Mode' : 'Studio branch'}
+                  </label>
+                  {isConsult ? (
+                    <select
+                      id="pt-branch"
+                      value={sessionMode}
+                      onChange={(e) => setSessionMode(e.target.value)}
+                      className="mainline-input"
+                    >
+                      <option value="In-Person">In-Person</option>
+                      <option value="Video">Video Link</option>
+                      <option value="Phone">Phone</option>
+                    </select>
+                  ) : (
+                    <select
+                      id="pt-branch"
+                      value={String(effectiveBranchId)}
+                      onChange={(e) => setPickedBranchId(Number(e.target.value))}
+                      className="mainline-input"
+                    >
+                      {bookingBranches.map((b) => (
+                        <option key={b.id} value={String(b.id)}>
+                          {b.name}
+                          {isMemberView && visitingBranch && b.id === visitingBranch.id
+                            ? ' (Visiting today)'
+                            : isMemberView && homeBranch && b.id === homeBranch.id
+                              ? ' (Home branch)'
+                              : ''}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-2">
+            <div className="form-section-card grid grid-cols-3 gap-2.5">
               <div>
-                <label htmlFor="pt-date" className="block text-[12px] font-medium text-[#24292F] mb-1">
+                <label htmlFor="pt-date" className="mainline-label">
                   Date
                 </label>
                 <input
@@ -446,11 +487,11 @@ export function PortalPtAndConsultationsView({
                   type="date"
                   value={scheduledDate}
                   onChange={(e) => setScheduledDate(e.target.value)}
-                  className="w-full h-10 rounded-[10px] border border-black/15 px-2.5 text-[13px] tabular-nums"
+                  className="mainline-input px-2.5 text-[13px] tabular-nums"
                 />
               </div>
               <div>
-                <label htmlFor="pt-start" className="block text-[12px] font-medium text-[#24292F] mb-1">
+                <label htmlFor="pt-start" className="mainline-label">
                   Start
                 </label>
                 <input
@@ -458,11 +499,11 @@ export function PortalPtAndConsultationsView({
                   type="time"
                   value={startTime}
                   onChange={(e) => setStartTime(e.target.value)}
-                  className="w-full h-10 rounded-[10px] border border-black/15 px-2.5 text-[13px] tabular-nums"
+                  className="mainline-input px-2.5 text-[13px] tabular-nums"
                 />
               </div>
               <div>
-                <label htmlFor="pt-end" className="block text-[12px] font-medium text-[#24292F] mb-1">
+                <label htmlFor="pt-end" className="mainline-label">
                   End
                 </label>
                 <input

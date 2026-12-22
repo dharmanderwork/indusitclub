@@ -17,6 +17,9 @@ import {
   canApprovePendingMember,
   canAssignTargetRole,
   canPerformAction,
+  canResetMemberPassword,
+  canSchedulePtSessionForPair,
+  computeLiveTrainerStats,
   deductPtSession,
   evaluateBranchDeletion,
   evaluateCheckInEligibility,
@@ -24,6 +27,7 @@ import {
   formatInvoiceNumber,
   getSameDayVisitingBranchId,
   hasBookingConflict,
+  isLeadConverted,
   isWebsiteSignupMember,
   resolveMemberRegistrationStatus,
   resolveStaffOnboardingDecision,
@@ -43,6 +47,7 @@ import {
 } from './PortalBranchesReportsTenants';
 import PortalAssessmentsView from './assessments/PortalAssessmentsView';
 import { PortalTeamView } from './PortalTeamView';
+import { PortalProfileView } from './PortalProfileView';
 import {
   calculateNextReassessmentDate,
   evaluateParqSubmission,
@@ -291,13 +296,17 @@ export function GymPortalApp({
     // Authenticated user -> real PostgreSQL mutation via Neon DB session
     if (authUser) {
       try {
+        const effectivePayload =
+          authUser.role === 'super_admin' && role === 'front_desk' && action === 'register_member'
+            ? { ...payload, simulateDeskPending: true }
+            : payload;
         const res = await fetch('/api/workspace/action', {
           method: 'POST',
           headers: buildAuthHeaders(sessionToken, { 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             tenantId: bundle.activeTenantId,
             action,
-            payload,
+            payload: effectivePayload,
           }),
         });
         const data = (await res.json()) as {
@@ -362,6 +371,17 @@ export function GymPortalApp({
       const branch = bundle.branches.find((b) => b.id === branchId) ?? bundle.branches[0];
       if (!fullName || !plan || !branch) {
         return { ok: false, error: 'Name, plan, and branch are required.' };
+      }
+      const leadId =
+        payload.leadId !== undefined && payload.leadId !== null && String(payload.leadId) !== ''
+          ? Number(payload.leadId)
+          : null;
+      const targetLead = leadId ? bundle.leads.find((l) => l.id === leadId) : undefined;
+      if (leadId && !targetLead) {
+        return { ok: false, error: 'Lead record not found.' };
+      }
+      if (targetLead && isLeadConverted(targetLead)) {
+        return { ok: false, error: 'This lead has already been converted to a member.' };
       }
 
       const nextId = Math.max(0, ...bundle.members.map((m) => m.id)) + 1;
@@ -451,7 +471,7 @@ export function GymPortalApp({
                 memberId: newMember.id,
                 amountInr: paidInr,
                 paymentMode,
-                referenceNo: `${paymentMode.slice(0, 3).toUpperCase()}-${Date.now().toString().slice(-6)}`,
+                referenceNo: `${paymentMode.slice(0, 3).toUpperCase()}-${nowIso.replace(/\D/g, '').slice(-6)}`,
                 type: 'Payment',
                 reason: 'New member registration',
                 approvedBy: ROLE_META[role].label,
@@ -485,6 +505,17 @@ export function GymPortalApp({
         invoices: [newInv, ...bundle.invoices],
         payments: [...newPay, ...bundle.payments],
         ptPurchases: [...newPurchases, ...bundle.ptPurchases],
+        leads: targetLead
+          ? bundle.leads.map((l) =>
+              l.id === targetLead.id
+                ? {
+                    ...l,
+                    status: 'Converted',
+                    notes: [l.notes, `Converted to member ${memberCode}`].filter(Boolean).join(' · '),
+                  }
+                : l,
+            )
+          : bundle.leads,
       });
       return {
         ok: true,
@@ -620,7 +651,7 @@ export function GymPortalApp({
               memberId: member.id,
               amountInr: paidInr,
               paymentMode,
-              referenceNo: `${paymentMode.slice(0, 3).toUpperCase()}-${Date.now().toString().slice(-6)}`,
+              referenceNo: `${paymentMode.slice(0, 3).toUpperCase()}-${nowIso.replace(/\D/g, '').slice(-6)}`,
               type: 'Payment',
               reason: 'Initial payment on approval',
               approvedBy: ROLE_META[role].label,
@@ -641,8 +672,82 @@ export function GymPortalApp({
       return { ok: true };
     }
 
+    if (action === 'update_member') {
+      if (!ROLE_META[role].canEditMember) {
+        return { ok: false, error: 'Only Front Desk, Branch Manager, or Admin can edit members.' };
+      }
+      const memberId = Number(payload.memberId);
+      const target = bundle.members.find((m) => m.id === memberId);
+      if (!target) return { ok: false, error: 'Member not found.' };
+      const fullName = String(payload.fullName ?? target.fullName).trim();
+      const phone = String(payload.phone ?? target.phone).trim();
+      const email = String(payload.email ?? target.email).trim();
+      const branchId = Number(payload.branchId ?? target.branchId);
+      const branch = bundle.branches.find((b) => b.id === branchId) ?? bundle.branches.find((b) => b.id === target.branchId);
+      if (!fullName || !branch) return { ok: false, error: 'Full name and valid branch are required.' };
+      const rawTrainer = payload.assignedTrainerId;
+      const assignedTrainerId =
+        rawTrainer === '' || rawTrainer === null || rawTrainer === undefined
+          ? null
+          : Number(rawTrainer);
+      setBundle({
+        ...bundle,
+        members: bundle.members.map((m) =>
+          m.id === memberId
+            ? {
+                ...m,
+                fullName,
+                phone,
+                email,
+                gender: String(payload.gender ?? m.gender),
+                dob: String(payload.dob ?? m.dob),
+                address: String(payload.address ?? m.address),
+                emergencyContact: String(payload.emergencyContact ?? m.emergencyContact),
+                goals: String(payload.goals ?? m.goals),
+                healthNotes: ROLE_META[role].canAccessSensitiveAssessments
+                  ? String(payload.healthNotes ?? m.healthNotes)
+                  : m.healthNotes,
+                branchId: branch.id,
+                qrToken: `${tenant.slug.toUpperCase()}:${m.memberCode}:${branch.code}`,
+                assignedTrainerId,
+              }
+            : m,
+        ),
+      });
+      return { ok: true };
+    }
+
+    if (action === 'reset_member_password') {
+      const memberId = Number(payload.memberId);
+      const newPassword = String(payload.newPassword ?? '');
+      const target = bundle.members.find((m) => m.id === memberId);
+      if (!target) return { ok: false, error: 'Member not found.' };
+      const check = canResetMemberPassword({
+        actorRole: role,
+        actorBranchId:
+          ROLE_META[role].isBranchLocked && selectedBranchId !== 'all' ? selectedBranchId : null,
+        targetMemberBranchId: target.branchId,
+      });
+      if (!check.ok) return { ok: false, error: check.error };
+      if (newPassword.length < 8) {
+        return { ok: false, error: 'New password must be at least 8 characters long.' };
+      }
+      return {
+        ok: true,
+        warning: 'Preview mode: sign in with a live account to save the password reset in Neon DB.',
+      };
+    }
+
     if (action === 'freeze_or_renew_member') {
       const memberId = Number(payload.memberId);
+      const target = bundle.members.find((m) => m.id === memberId);
+      if (!target) return { ok: false, error: 'Member not found.' };
+      if (target.status === 'Pending Approval') {
+        return {
+          ok: false,
+          error: 'Pending Approval members must be approved by a Branch Manager or Admin before freezing or renewing.',
+        };
+      }
       const mode = String(payload.mode ?? 'freeze');
       const days = Math.max(1, Number(payload.days ?? 14));
       setBundle({
@@ -763,7 +868,7 @@ export function GymPortalApp({
             memberId: inv.memberId,
             amountInr: Math.round(amountInr),
             paymentMode,
-            referenceNo: `${type.slice(0, 3).toUpperCase()}-${Date.now().toString().slice(-6)}`,
+            referenceNo: `${type.slice(0, 3).toUpperCase()}-${nowIso.replace(/\D/g, '').slice(-6)}`,
             type,
             reason: reason || `${type} recorded`,
             approvedBy: ROLE_META[role].label,
@@ -801,6 +906,16 @@ export function GymPortalApp({
       const member = bundle.members.find((m) => m.id === memberId);
       const trainer = bundle.trainers.find((t) => t.id === trainerId);
       if (!member || !trainer) return { ok: false, error: 'Member and specialist required.' };
+
+      const pairCheck = canSchedulePtSessionForPair({
+        actorRole: role,
+        actorTrainerId: role === 'trainer' ? (coachProfile?.id ?? null) : null,
+        requestedTrainerId: trainer.id,
+        member,
+        memberPurchases: bundle.ptPurchases.filter((p) => p.memberId === member.id),
+        sessionType,
+      });
+      if (!pairCheck.ok) return { ok: false, error: pairCheck.error };
 
       const nextId = Math.max(0, ...bundle.ptSessions.map((s) => s.id)) + 1;
       setBundle({
@@ -1540,9 +1655,19 @@ export function GymPortalApp({
     );
   }, [bundle, roleMeta.canAccessSensitiveAssessments, selectedBranchId]);
 
+  const liveTrainers = useMemo(() => {
+    if (!bundle) return [];
+    return computeLiveTrainerStats(
+      bundle.trainers,
+      bundle.members,
+      bundle.ptPurchases,
+      bundle.ptSessions,
+    );
+  }, [bundle]);
+
   const scopedTrainers = useMemo(() => {
     if (!bundle) return [];
-    let list = bundle.trainers;
+    let list = liveTrainers;
     if (role === 'member') {
       list = list.filter((t) => t.isActive);
     } else if (role === 'trainer' || role === 'consultant') {
@@ -1554,18 +1679,17 @@ export function GymPortalApp({
     }
     if (roleMeta.canViewCommission) return list;
     return list.map((t) => ({ ...t, commissionPct: 0, consultationFeeInr: showPricing ? t.consultationFeeInr : 0 }));
-  }, [bundle, role, selectedBranchId, roleMeta.canViewCommission, showPricing]);
+  }, [bundle, liveTrainers, role, selectedBranchId, roleMeta.canViewCommission, showPricing]);
 
-  const coachProfile = useMemo(() => {
-    if (role !== 'trainer' || !bundle) return undefined;
-    if (authUser?.name) {
-      const match = bundle.trainers.find(
-        (t) => t.fullName.trim().toLowerCase() === authUser.name.trim().toLowerCase(),
-      );
-      if (match) return match;
-    }
-    return scopedTrainers.find((t) => t.roleType === 'Trainer') ?? scopedTrainers[0];
-  }, [role, bundle, authUser, scopedTrainers]);
+  const normalizedAuthName = (authUser?.name ?? '').trim().toLowerCase();
+  const coachProfile =
+    role !== 'trainer'
+      ? undefined
+      : (normalizedAuthName
+          ? liveTrainers.find((t) => t.fullName.trim().toLowerCase() === normalizedAuthName)
+          : undefined) ??
+        scopedTrainers.find((t) => t.roleType === 'Trainer') ??
+        scopedTrainers[0];
 
   const scopedTeamUsers = useMemo(() => {
     if (!bundle || !roleMeta.canViewTeam || !bundle.users) return [];
@@ -1966,21 +2090,30 @@ export function GymPortalApp({
               members={visibleScopedMembers}
               leads={scopedLeads}
               invoices={visibleScopedInvoices}
+              payments={visibleScopedPayments}
+              attendance={scopedAttendance}
+              ptPurchases={visibleScopedPtPurchases}
+              ptSessions={scopedSessions}
               assessments={scopedAssessments}
               canAccessSensitiveAssessments={roleMeta.canAccessSensitiveAssessments}
               canRegisterMember={roleMeta.canRegisterMember}
+              canEditMember={roleMeta.canEditMember}
+              canResetMemberPassword={roleMeta.canResetMemberPassword}
               canFreezeOrRenew={roleMeta.canFreezeOrRenew}
               canViewLeads={roleMeta.canViewLeads}
               canExportData={roleMeta.canExportData}
               canViewBillingSummary={canSeeFinancialData}
               canApproveWebsiteMember={roleMeta.canApproveWebsiteMember}
               canApproveDeskMember={roleMeta.canApproveDeskMember}
+              isBranchLocked={roleMeta.isBranchLocked}
               onOpenAssessments={(memberId) => {
                 setFocusedMemberId(memberId);
                 setActiveSection('assessments');
               }}
               onRegisterMember={(p) => runAction('register_member', p)}
               onApproveMember={(p) => runAction('approve_member', p)}
+              onUpdateMember={(p) => runAction('update_member', p)}
+              onResetMemberPassword={(p) => runAction('reset_member_password', p)}
               onFreezeOrRenew={(p) => runAction('freeze_or_renew_member', p)}
             />
           )}
@@ -2139,6 +2272,18 @@ export function GymPortalApp({
               attendance={memberOwnAttendance}
               ptPurchases={memberOwnPtPurchases}
               ptSessions={memberOwnPtSessions}
+            />
+          )}
+
+          {activeSection === 'profile' && (
+            <PortalProfileView
+              authUser={authUser}
+              sessionToken={sessionToken}
+              role={role}
+              tenant={activeTenant}
+              branches={bundle.branches}
+              currentMember={isMemberRole ? currentMember : undefined}
+              coachProfile={role === 'trainer' ? coachProfile : undefined}
             />
           )}
         </main>
