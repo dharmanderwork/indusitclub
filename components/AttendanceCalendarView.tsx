@@ -15,6 +15,7 @@ interface AttendanceCalendarViewProps {
   branches: BranchRecord[];
   homeBranchId?: number;
   title?: string;
+  showDuration?: boolean;
 }
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -56,6 +57,7 @@ export function AttendanceCalendarView({
   branches,
   homeBranchId,
   title = 'Check-in / Check-out & workout calendar',
+  showDuration = true,
 }: AttendanceCalendarViewProps) {
   const todayKey = toIstDateKey(new Date().toISOString()) || '2026-12-22';
   const [initY, initM] = todayKey.split('-').map(Number);
@@ -133,28 +135,32 @@ export function AttendanceCalendarView({
         <div>
           <div className="flex items-center gap-2 text-[#2667FF]">
             <CalendarDays className="h-4 w-4" />
-            <span className="text-[12px] font-semibold">Attendance &amp; Workout Time</span>
+            <span className="text-[12px] font-semibold">
+              {showDuration ? 'Attendance & Workout Time' : 'Attendance'}
+            </span>
           </div>
           <h2 className="font-display text-[19px] font-semibold tracking-[-0.02em] text-black mt-0.5">
             {title}
           </h2>
         </div>
 
-        <div className="flex flex-wrap items-center gap-4 text-[12px] tabular-nums">
+        <div className="flex flex-wrap items-center gap-5 text-[12px] tabular-nums">
           <div>
-            <p className="text-[#737373]">Active days</p>
+            <p className="text-[#737373]">Days attended</p>
             <p className="font-semibold text-black">{monthStats.activeDays}</p>
           </div>
           <div>
-            <p className="text-[#737373]">Visits</p>
+            <p className="text-[#737373]">Check-ins</p>
             <p className="font-semibold text-black">{monthStats.totalVisits}</p>
           </div>
-          <div>
-            <p className="text-[#737373]">Month workout</p>
-            <p className="font-semibold text-[#2667FF]">
-              {formatDurationMinutes(monthStats.totalMinutes)}
-            </p>
-          </div>
+          {showDuration && (
+            <div>
+              <p className="text-[#737373]">Month workout</p>
+              <p className="font-semibold text-[#2667FF]">
+                {formatDurationMinutes(monthStats.totalMinutes)}
+              </p>
+            </div>
+          )}
         </div>
       </div>
 
@@ -232,17 +238,26 @@ export function AttendanceCalendarView({
                     {dayNum}
                   </span>
                   {summary ? (
-                    <span
-                      className={`text-[10px] leading-none font-medium truncate max-w-full ${
-                        isSelected ? 'text-white/95' : 'text-[#0550AE]'
-                      }`}
-                    >
-                      {summary.hasActiveSession && summary.totalMinutes === 0
-                        ? 'Live'
-                        : formatDurationMinutes(summary.totalMinutes)}
-                    </span>
+                    showDuration ? (
+                      <span
+                        className={`text-[10px] leading-none font-medium truncate max-w-full ${
+                          isSelected ? 'text-white/95' : 'text-[#0550AE]'
+                        }`}
+                      >
+                        {summary.hasActiveSession && summary.totalMinutes === 0
+                          ? 'Live'
+                          : formatDurationMinutes(summary.totalMinutes)}
+                      </span>
+                    ) : (
+                      <span
+                        className={`h-2 w-2 rounded-full ${
+                          isSelected ? 'bg-white' : 'bg-[#16A34A]'
+                        }`}
+                        aria-hidden="true"
+                      />
+                    )
                   ) : (
-                    <span className="h-2.5" aria-hidden="true" />
+                    <span className="h-2" aria-hidden="true" />
                   )}
                 </button>
               );
@@ -260,13 +275,27 @@ export function AttendanceCalendarView({
               </h3>
             </div>
             <div className="text-right tabular-nums">
-              <p className="text-[11px] text-[#737373]">Total workout</p>
-              <p className="font-display text-[16px] font-semibold text-[#2667FF]">
-                {selectedSummary
-                  ? selectedSummary.hasActiveSession && selectedSummary.totalMinutes === 0
-                    ? 'In progress'
-                    : formatDurationMinutes(selectedSummary.totalMinutes)
-                  : '0m'}
+              <p className="text-[11px] text-[#737373]">
+                {showDuration ? 'Total workout' : 'Status'}
+              </p>
+              <p
+                className={`font-display text-[16px] font-semibold ${
+                  showDuration
+                    ? 'text-[#2667FF]'
+                    : selectedSummary && selectedSummary.visitCount > 0
+                      ? 'text-[#16A34A]'
+                      : 'text-[#737373]'
+                }`}
+              >
+                {showDuration
+                  ? selectedSummary
+                    ? selectedSummary.hasActiveSession && selectedSummary.totalMinutes === 0
+                      ? 'In progress'
+                      : formatDurationMinutes(selectedSummary.totalMinutes)
+                    : '0m'
+                  : selectedSummary && selectedSummary.visitCount > 0
+                    ? 'Attended'
+                    : 'No visit'}
               </p>
             </div>
           </div>
@@ -276,7 +305,9 @@ export function AttendanceCalendarView({
               <Clock className="h-6 w-6 text-[#A1A1A1] mb-2" />
               <p className="text-[13px] font-medium text-[#24292F]">No check-ins on this date</p>
               <p className="text-[12px] text-[#737373] mt-0.5">
-                Pick a highlighted date on the calendar to inspect workout timings.
+                {showDuration
+                  ? 'Select a marked date to view workout timings.'
+                  : 'Select a marked date to view attendance.'}
               </p>
             </div>
           ) : (
@@ -295,22 +326,36 @@ export function AttendanceCalendarView({
                           <span className="text-[11px] text-[#0550AE]">(Visiting)</span>
                         )}
                       </span>
-                      <span className="font-semibold text-[#2667FF] tabular-nums">
-                        {rec.checkOutAt ? formatDurationMinutes(durMin) : 'Checked in'}
+                      <span
+                        className={`font-semibold tabular-nums ${
+                          showDuration ? 'text-[#2667FF]' : 'text-[#16A34A]'
+                        }`}
+                      >
+                        {showDuration
+                          ? rec.checkOutAt
+                            ? formatDurationMinutes(durMin)
+                            : 'Checked in'
+                          : 'Checked in'}
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-[#24292F] tabular-nums">
-                      <span className="inline-flex items-center gap-1">
-                        <LogIn className="h-3 w-3 text-[#16A34A]" />
-                        In: {formatIstTime(rec.checkInAt)}
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <LogOut className="h-3 w-3 text-[#D97706]" />
-                        Out: {formatIstTime(rec.checkOutAt)}
-                      </span>
-                      <span className="text-[#737373]">{rec.method}</span>
-                    </div>
+                    {showDuration ? (
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-[#24292F] tabular-nums">
+                        <span className="inline-flex items-center gap-1">
+                          <LogIn className="h-3 w-3 text-[#16A34A]" />
+                          In: {formatIstTime(rec.checkInAt)}
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <LogOut className="h-3 w-3 text-[#D97706]" />
+                          Out: {formatIstTime(rec.checkOutAt)}
+                        </span>
+                        <span className="text-[#737373]">{rec.method}</span>
+                      </div>
+                    ) : (
+                      <p className="text-[12px] text-[#737373]">
+                        Attended · {rec.method} check-in
+                      </p>
+                    )}
                   </div>
                 );
               })}

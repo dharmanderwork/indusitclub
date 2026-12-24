@@ -11,6 +11,8 @@ export interface PortalAuthUser {
   name: string;
   email: string;
   phone: string;
+  gender?: string;
+  dob?: string;
   role: string;
   createdAt: string;
 }

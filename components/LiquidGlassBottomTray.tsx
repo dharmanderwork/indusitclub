@@ -56,6 +56,7 @@ interface LiquidGlassBottomTrayProps {
   tenants: TenantRecord[];
   activeTenantId: number;
   onSelectTenant: (tenantId: number) => void;
+  consultationsEnabled?: boolean;
 }
 
 export function LiquidGlassBottomTray({
@@ -72,12 +73,18 @@ export function LiquidGlassBottomTray({
   tenants,
   activeTenantId,
   onSelectTenant,
+  consultationsEnabled = true,
 }: LiquidGlassBottomTrayProps) {
   const [moreOpen, setMoreOpen] = useState(false);
 
   const meta = ROLE_META[role];
-  const primaryTabs = meta.mobilePrimaryTabs.slice(0, 4);
-  const overflowSections = meta.allowedSections.filter(
+  const visibleAllowed = meta.allowedSections.filter(
+    (sec) => sec !== 'consultations' || consultationsEnabled,
+  );
+  const primaryTabs = meta.mobilePrimaryTabs
+    .filter((sec) => visibleAllowed.includes(sec))
+    .slice(0, 4);
+  const overflowSections = visibleAllowed.filter(
     (sec) => !primaryTabs.includes(sec),
   );
   const isOverflowActive = overflowSections.includes(activeSection);

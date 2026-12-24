@@ -1,6 +1,6 @@
 import { and, eq, gt } from 'drizzle-orm';
 import { db } from '../db/index.ts';
-import { ensureDatabaseReady } from '../db/bootstrap.ts';
+import { ensureDatabaseReady, getUserProfileColumnSupport } from '../db/bootstrap.ts';
 import { sessions, users } from '../db/schema.ts';
 import { generateSessionToken, hashSessionToken } from './auth-crypto.ts';
 import type { UserRole } from '../../lib/types';
@@ -16,6 +16,8 @@ export interface AuthenticatedUser {
   name: string;
   email: string;
   phone: string;
+  gender: string;
+  dob: string;
   role: UserRole;
   createdAt: string;
 }
@@ -122,6 +124,7 @@ export async function verifyAuthRequest(req: Request): Promise<AuthenticatedUser
     });
     const tokenHash = hashSessionToken(rawToken);
     const now = new Date();
+    const { hasGender, hasDob } = getUserProfileColumnSupport();
     const [row] = await db
       .select({
         id: users.id,
@@ -133,6 +136,8 @@ export async function verifyAuthRequest(req: Request): Promise<AuthenticatedUser
         phone: users.phone,
         role: users.role,
         createdAt: users.createdAt,
+        ...(hasGender ? { gender: users.gender } : {}),
+        ...(hasDob ? { dob: users.dob } : {}),
       })
       .from(sessions)
       .innerJoin(users, eq(sessions.userId, users.id))
@@ -149,6 +154,8 @@ export async function verifyAuthRequest(req: Request): Promise<AuthenticatedUser
       name: row.name,
       email: row.email,
       phone: row.phone,
+      gender: 'gender' in row && typeof row.gender === 'string' ? row.gender : '',
+      dob: 'dob' in row && typeof row.dob === 'string' ? row.dob : '',
       role: row.role as UserRole,
       createdAt: row.createdAt.toISOString(),
     };

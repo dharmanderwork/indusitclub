@@ -72,7 +72,9 @@ export default function FitnessAssessmentPanel({
 
   // A. Body Composition
   const [heightCm, setHeightCm] = useState(String(init.heightCm ?? (isFemale ? 164 : 176)));
-  const [weightKg, setWeightKg] = useState(String(init.weightKg ?? member.weightKg ?? 70));
+  const [weightKg, setWeightKg] = useState(
+    String(init.weightKg ?? (member.weightKg > 0 ? member.weightKg : '')),
+  );
   const [abdomenCm, setAbdomenCm] = useState(String(init.abdomenCm ?? ''));
   const [iliacCm, setIliacCm] = useState(String(init.iliacCm ?? ''));
   const [waistCm, setWaistCm] = useState(String(init.waistCm ?? ''));
@@ -83,7 +85,9 @@ export default function FitnessAssessmentPanel({
   const [sf1, setSf1] = useState(String(init.skinfoldSite1 ?? ''));
   const [sf2, setSf2] = useState(String(init.skinfoldSite2 ?? ''));
   const [sf3, setSf3] = useState(String(init.skinfoldSite3 ?? ''));
-  const [manualBf, setManualBf] = useState(String(init.bodyFatPct ?? member.bodyFatPct ?? ''));
+  const [manualBf, setManualBf] = useState(
+    String(init.bodyFatPct ?? (member.bodyFatPct > 0 ? member.bodyFatPct : '')),
+  );
 
   // B & C. Heart Rate & Blood Pressure
   const [restingHrBpm, setRestingHrBpm] = useState(String(init.restingHrBpm ?? ''));

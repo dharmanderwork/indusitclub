@@ -12,6 +12,7 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Plus,
   QrCode,
   Snowflake,
   UserCheck,
@@ -20,15 +21,22 @@ import type {
   AssessmentRecord,
   AttendanceRecordItem,
   BranchRecord,
+  FitnessTestSnapshotRecord,
   InvoiceRecord,
   MemberRecord,
   PaymentRecord,
+  PtPackageRecord,
   PtPurchaseRecord,
   PtSessionRecord,
   TrainerRecord,
   UserRole,
 } from '@/lib/types';
-import { formatInr, ROLE_META } from '@/lib/gym-rules';
+import {
+  formatInr,
+  getMemberTypeLabel,
+  resolveBodyStatsDisplay,
+  ROLE_META,
+} from '@/lib/gym-rules';
 import { QrPass } from './QrPass';
 import { AttendanceCalendarView } from './AttendanceCalendarView';
 
@@ -37,17 +45,20 @@ interface PortalMemberProfilePageProps {
   member: MemberRecord;
   branches: BranchRecord[];
   trainers: TrainerRecord[];
+  ptPackages?: PtPackageRecord[];
   attendance: AttendanceRecordItem[];
   invoices: InvoiceRecord[];
   payments: PaymentRecord[];
   ptPurchases: PtPurchaseRecord[];
   ptSessions: PtSessionRecord[];
   assessments: AssessmentRecord[];
+  fitnessSnapshots?: FitnessTestSnapshotRecord[];
   canAccessSensitiveAssessments: boolean;
   canFreezeOrRenew: boolean;
   canViewBillingSummary: boolean;
   canEditMember: boolean;
   canResetMemberPassword: boolean;
+  showPricing?: boolean;
   isBranchLocked?: boolean;
   onBack: () => void;
   onOpenAssessments?: (memberId: number) => void;
@@ -58,6 +69,7 @@ interface PortalMemberProfilePageProps {
     reason: string;
   }) => Promise<{ ok: boolean; error?: string }>;
   onUpdateMember?: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
+  onAssignPtPackage?: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
   onResetMemberPassword?: (payload: {
     memberId: number;
     newPassword: string;
@@ -71,22 +83,26 @@ export function PortalMemberProfilePage({
   member,
   branches,
   trainers,
+  ptPackages = [],
   attendance,
   invoices,
   payments,
   ptPurchases,
   ptSessions,
   assessments,
+  fitnessSnapshots = [],
   canAccessSensitiveAssessments,
   canFreezeOrRenew,
   canViewBillingSummary,
   canEditMember,
   canResetMemberPassword,
+  showPricing = false,
   isBranchLocked = false,
   onBack,
   onOpenAssessments,
   onFreezeOrRenew,
   onUpdateMember,
+  onAssignPtPackage,
   onResetMemberPassword,
 }: PortalMemberProfilePageProps) {
   const [activeTab, setActiveTab] = useState<ProfileTab>('pass');
@@ -107,11 +123,28 @@ export function PortalMemberProfilePage({
   const [editTrainerId, setEditTrainerId] = useState<string>(
     member.assignedTrainerId ? String(member.assignedTrainerId) : '',
   );
+  const [editWeightKg, setEditWeightKg] = useState<string>(
+    member.weightKg > 0 ? String(member.weightKg) : '',
+  );
+  const [editBodyFatPct, setEditBodyFatPct] = useState<string>(
+    member.bodyFatPct > 0 ? String(member.bodyFatPct) : '',
+  );
   const [editGoals, setEditGoals] = useState(member.goals || '');
   const [editHealth, setEditHealth] = useState(member.healthNotes || '');
   const [editBusy, setEditBusy] = useState(false);
   const [editMsg, setEditMsg] = useState('');
   const [editErr, setEditErr] = useState('');
+
+  // Assign PT package form state
+  const [ptPkgId, setPtPkgId] = useState<string>(ptPackages[0] ? String(ptPackages[0].id) : '');
+  const [ptTrainerId, setPtTrainerId] = useState<string>(
+    member.assignedTrainerId ? String(member.assignedTrainerId) : '',
+  );
+  const [ptPaidNow, setPtPaidNow] = useState<string>('');
+  const [ptPaymentMode, setPtPaymentMode] = useState<string>('UPI');
+  const [ptBusy, setPtBusy] = useState(false);
+  const [ptMsg, setPtMsg] = useState('');
+  const [ptErr, setPtErr] = useState('');
 
   // Reset password state
   const [newPass, setNewPass] = useState('');
@@ -150,9 +183,48 @@ export function PortalMemberProfilePage({
   const parqRecord = assessments.find(
     (a) => a.memberId === member.id && a.assessmentType === 'PARQ',
   );
+  const latestSnapshot = useMemo(
+    () =>
+      fitnessSnapshots
+        .filter((s) => s.memberId === member.id)
+        .sort((a, b) => b.assessmentDate.localeCompare(a.assessmentDate))[0] ?? null,
+    [fitnessSnapshots, member.id],
+  );
+  const bodyStats = resolveBodyStatsDisplay({
+    memberWeightKg: member.weightKg,
+    memberBodyFatPct: member.bodyFatPct,
+    latestSnapshot,
+  });
+  const memberTypeLabel = getMemberTypeLabel(member.id, ptPurchases);
   const isPendingApproval = member.status === 'Pending Approval';
   const totalDue = memberInvoices.reduce((s, i) => s + i.balanceDueInr, 0);
   const totalPaid = memberInvoices.reduce((s, i) => s + i.paidInr, 0);
+  const selectedPtPackage = ptPackages.find((p) => String(p.id) === ptPkgId);
+
+  async function handleAssignPt(e: React.FormEvent) {
+    e.preventDefault();
+    if (!onAssignPtPackage || !ptPkgId || !ptTrainerId) {
+      setPtErr('Select a PT package and trainer.');
+      return;
+    }
+    setPtBusy(true);
+    setPtErr('');
+    setPtMsg('');
+    const res = await onAssignPtPackage({
+      memberId: member.id,
+      packageId: Number(ptPkgId),
+      trainerId: Number(ptTrainerId),
+      paymentMode: ptPaymentMode,
+      paidNowInr: ptPaidNow.trim() === '' ? -1 : Math.max(0, Number(ptPaidNow)),
+    });
+    setPtBusy(false);
+    if (!res.ok) {
+      setPtErr(res.error ?? 'Could not assign PT package.');
+    } else {
+      setPtMsg('PT package assigned and separate PT invoice generated.');
+      setPtPaidNow('');
+    }
+  }
 
   async function handleSaveEdit(e: React.FormEvent) {
     e.preventDefault();
@@ -171,6 +243,8 @@ export function PortalMemberProfilePage({
       address: editAddress.trim(),
       branchId: editBranchId,
       assignedTrainerId: editTrainerId ? Number(editTrainerId) : null,
+      weightKg: editWeightKg.trim() === '' ? 0 : Math.max(0, Number(editWeightKg)),
+      bodyFatPct: editBodyFatPct.trim() === '' ? 0 : Math.max(0, Number(editBodyFatPct)),
       goals: editGoals.trim(),
       ...(canAccessSensitiveAssessments ? { healthNotes: editHealth.trim() } : {}),
     });
@@ -178,7 +252,7 @@ export function PortalMemberProfilePage({
     if (!res.ok) {
       setEditErr(res.error ?? 'Could not update member profile.');
     } else {
-      setEditMsg('Member profile and trainer assignment saved.');
+      setEditMsg('Member profile, body stats, and trainer assignment saved.');
     }
   }
 
@@ -259,6 +333,8 @@ export function PortalMemberProfilePage({
               <span>{branchMap.get(member.branchId) ?? 'Studio'}</span>
               <span>·</span>
               <span className="font-semibold text-white">{member.status}</span>
+              <span>·</span>
+              <span>{memberTypeLabel}</span>
             </div>
             <h1 className="font-display mt-1 text-[24px] sm:text-[28px] font-semibold tracking-[-0.025em] text-white truncate">
               {member.fullName}
@@ -409,7 +485,7 @@ export function PortalMemberProfilePage({
                 <div>
                   <p className="text-[11px] text-[#737373]">Body metrics</p>
                   <p className="font-medium text-black">
-                    {member.weightKg} kg · {member.bodyFatPct}% BF
+                    {bodyStats.hasStats ? bodyStats.label : 'Not recorded'}
                   </p>
                 </div>
                 <div className="col-span-2">
@@ -542,6 +618,98 @@ export function PortalMemberProfilePage({
               ))
             )}
           </div>
+
+          {canEditMember && onAssignPtPackage && ptPackages.length > 0 && activeTrainers.length > 0 && (
+            <section className="liquid-glass-card rounded-[18px] p-5 sm:p-6 space-y-4">
+              <div className="flex items-center gap-2">
+                <Plus className="h-4 w-4 text-[#2667FF]" />
+                <div>
+                  <h2 className="font-display text-[17px] font-semibold text-black">
+                    Assign PT package
+                  </h2>
+                  <p className="text-[12px] text-[#737373]">
+                    Creates a separate Personal Training GST invoice and unlocks PT sessions.
+                  </p>
+                </div>
+              </div>
+              <form onSubmit={handleAssignPt} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div>
+                  <label htmlFor="pp-pkg" className="mainline-label">PT package</label>
+                  <select
+                    id="pp-pkg"
+                    value={ptPkgId}
+                    onChange={(e) => setPtPkgId(e.target.value)}
+                    className="mainline-input"
+                  >
+                    {ptPackages.map((pkg) => (
+                      <option key={pkg.id} value={String(pkg.id)}>
+                        {pkg.name} ({pkg.sessionsCount} sess{showPricing ? ` · ${formatInr(pkg.priceInr)}` : ''})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="pp-trainer" className="mainline-label">Assigned trainer</label>
+                  <select
+                    id="pp-trainer"
+                    required
+                    value={ptTrainerId}
+                    onChange={(e) => setPtTrainerId(e.target.value)}
+                    className="mainline-input"
+                  >
+                    <option value="">Select trainer</option>
+                    {activeTrainers.map((t) => (
+                      <option key={t.id} value={String(t.id)}>
+                        {t.fullName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="pp-mode" className="mainline-label">Payment mode</label>
+                  <select
+                    id="pp-mode"
+                    value={ptPaymentMode}
+                    onChange={(e) => setPtPaymentMode(e.target.value)}
+                    className="mainline-input"
+                  >
+                    {['UPI', 'Card', 'Cash', 'Bank Transfer'].map((mode) => (
+                      <option key={mode} value={mode}>
+                        {mode}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="pp-paid" className="mainline-label">
+                    Paid now (INR)
+                  </label>
+                  <input
+                    id="pp-paid"
+                    type="number"
+                    min={0}
+                    value={ptPaidNow}
+                    onChange={(e) => setPtPaidNow(e.target.value)}
+                    placeholder={selectedPtPackage && showPricing ? `Full (${selectedPtPackage.priceInr}+GST)` : 'Full'}
+                    className="mainline-input tabular-nums"
+                  />
+                </div>
+                <div className="sm:col-span-2 lg:col-span-4 flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div className="text-[12px]">
+                    {ptErr && <span className="font-medium text-[#DC2626]">{ptErr}</span>}
+                    {ptMsg && <span className="font-medium text-[#16A34A]">{ptMsg}</span>}
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={ptBusy}
+                    className="mainline-btn-primary h-10 rounded-[10px] px-4 text-[13px] font-medium disabled:opacity-60"
+                  >
+                    {ptBusy ? 'Assigning...' : 'Assign PT package'}
+                  </button>
+                </div>
+              </form>
+            </section>
+          )}
 
           <section className="liquid-glass-card rounded-[18px] p-5 sm:p-6">
             <h2 className="font-display text-[17px] font-semibold text-black mb-3">
@@ -796,6 +964,34 @@ export function PortalMemberProfilePage({
                     </option>
                   ))}
                 </select>
+              </div>
+              <div>
+                <label htmlFor="ed-weight" className="mainline-label">Weight (kg)</label>
+                <input
+                  id="ed-weight"
+                  type="number"
+                  min={0}
+                  max={350}
+                  step="0.1"
+                  value={editWeightKg}
+                  onChange={(e) => setEditWeightKg(e.target.value)}
+                  placeholder="Not recorded"
+                  className="mainline-input tabular-nums"
+                />
+              </div>
+              <div>
+                <label htmlFor="ed-bf" className="mainline-label">Body fat (%)</label>
+                <input
+                  id="ed-bf"
+                  type="number"
+                  min={0}
+                  max={75}
+                  step="0.1"
+                  value={editBodyFatPct}
+                  onChange={(e) => setEditBodyFatPct(e.target.value)}
+                  placeholder="Not recorded"
+                  className="mainline-input tabular-nums"
+                />
               </div>
               <div className="sm:col-span-2">
                 <label htmlFor="ed-goals" className="mainline-label">Fitness goal</label>

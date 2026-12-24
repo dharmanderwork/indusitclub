@@ -2,6 +2,11 @@ import { createPool } from './index.ts';
 import { getActiveClientSelector } from '../lib/client-config.ts';
 
 let readyPromise: Promise<void> | null = null;
+let userProfileColumns = { hasGender: false, hasDob: false };
+
+export function getUserProfileColumnSupport(): { hasGender: boolean; hasDob: boolean } {
+  return userProfileColumns;
+}
 
 const TABLE_DEFINITIONS: Array<{ table: string; sql: string }> = [
   {
@@ -52,6 +57,8 @@ const TABLE_DEFINITIONS: Array<{ table: string; sql: string }> = [
     name text NOT NULL,
     email text NOT NULL,
     phone text NOT NULL DEFAULT '',
+    gender text NOT NULL DEFAULT '',
+    dob text NOT NULL DEFAULT '',
     role text NOT NULL DEFAULT 'member',
     password_hash text NOT NULL DEFAULT '',
     created_at timestamp NOT NULL DEFAULT now()
@@ -396,11 +403,18 @@ async function runBootstrap(options?: { ensurePrimaryTenant?: boolean }): Promis
   const existingTables = new Set(schemaCheck.rows.map((row) => row.table_name));
 
   let usersHasPasswordHash = false;
+  let usersHasGender = false;
+  let usersHasDob = false;
   if (existingTables.has('users')) {
-    const colCheck = await pool.query(
-      `SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'password_hash' LIMIT 1`,
+    const colCheck = await pool.query<{ column_name: string }>(
+      `SELECT column_name FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'users'
+         AND column_name IN ('password_hash', 'gender', 'dob')`,
     );
-    usersHasPasswordHash = (colCheck.rowCount ?? 0) > 0;
+    const cols = new Set(colCheck.rows.map((r) => r.column_name));
+    usersHasPasswordHash = cols.has('password_hash');
+    usersHasGender = cols.has('gender');
+    usersHasDob = cols.has('dob');
   }
 
   for (const def of TABLE_DEFINITIONS) {
@@ -408,16 +422,54 @@ async function runBootstrap(options?: { ensurePrimaryTenant?: boolean }): Promis
       await pool.query(def.sql);
       if (def.table === 'users') {
         usersHasPasswordHash = true;
+        usersHasGender = true;
+        usersHasDob = true;
       }
       existingTables.add(def.table);
     }
   }
 
-  if (existingTables.has('users') && !usersHasPasswordHash) {
-    await pool.query(
-      `ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash text NOT NULL DEFAULT ''`,
-    );
+  if (existingTables.has('users')) {
+    const tryAddColumn = async (sqlStmt: string, label: string): Promise<boolean> => {
+      try {
+        await pool.query(sqlStmt);
+        return true;
+      } catch (err) {
+        const pgCode = (err as { code?: string })?.code;
+        if (pgCode === '42501') {
+          console.warn(
+            `[bootstrap] Skipping ALTER TABLE users (${label}): insufficient privilege. Run Drizzle migration with table owner role (e.g. Neon DB).`,
+          );
+          return false;
+        }
+        throw err;
+      }
+    };
+
+    if (!usersHasPasswordHash) {
+      usersHasPasswordHash = await tryAddColumn(
+        `ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash text NOT NULL DEFAULT ''`,
+        'password_hash',
+      );
+    }
+    if (!usersHasGender) {
+      usersHasGender = await tryAddColumn(
+        `ALTER TABLE users ADD COLUMN IF NOT EXISTS gender text NOT NULL DEFAULT ''`,
+        'gender',
+      );
+    }
+    if (!usersHasDob) {
+      usersHasDob = await tryAddColumn(
+        `ALTER TABLE users ADD COLUMN IF NOT EXISTS dob text NOT NULL DEFAULT ''`,
+        'dob',
+      );
+    }
   }
+
+  userProfileColumns = {
+    hasGender: usersHasGender,
+    hasDob: usersHasDob,
+  };
 
   if (options?.ensurePrimaryTenant !== false) {
     const existing = await pool.query(`SELECT id FROM tenants LIMIT 1`);

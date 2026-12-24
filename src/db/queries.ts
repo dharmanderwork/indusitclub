@@ -21,7 +21,7 @@ import {
   trainers,
   users,
 } from './schema.ts';
-import { ensureDatabaseReady } from './bootstrap.ts';
+import { ensureDatabaseReady, getUserProfileColumnSupport } from './bootstrap.ts';
 import { ensureSeeded } from './seed.ts';
 import {
   getActiveClientSelector,
@@ -40,6 +40,7 @@ import {
   calculateMembershipEndDate,
   canApprovePendingMember,
   canAssignTargetRole,
+  canFillAssessmentForm,
   canResetMemberPassword,
   canSchedulePtSessionForPair,
   computeLiveTrainerStats,
@@ -50,11 +51,13 @@ import {
   formatInvoiceNumber,
   hasBookingConflict,
   isBranchOwnershipAllowed,
+  isConsultationModuleEnabled,
   isLeadConverted,
   isWebsiteSignupMember,
   resolveMemberRegistrationStatus,
   resolveStaffOnboardingDecision,
   ROLE_META,
+  toggleTenantModuleJson,
 } from '../../lib/gym-rules';
 import {
   calculateNextReassessmentDate,
@@ -276,8 +279,24 @@ export async function getOrCreateAuthUser(uid: string, email: string, name: stri
     const assignedRole: UserRole = isSuperAdmin ? 'super_admin' : 'member';
     const displayName = name || normalizedEmail.split('@')[0] || 'Club Member';
 
+    const profileCols = getUserProfileColumnSupport();
+    const userSelectCols = {
+      id: users.id,
+      uid: users.uid,
+      tenantId: users.tenantId,
+      branchId: users.branchId,
+      name: users.name,
+      email: users.email,
+      phone: users.phone,
+      role: users.role,
+      passwordHash: users.passwordHash,
+      createdAt: users.createdAt,
+      ...(profileCols.hasGender ? { gender: users.gender } : {}),
+      ...(profileCols.hasDob ? { dob: users.dob } : {}),
+    };
+
     const existing = await db
-      .select()
+      .select(userSelectCols)
       .from(users)
       .where(eq(users.uid, uid))
       .limit(1);
@@ -302,7 +321,7 @@ export async function getOrCreateAuthUser(uid: string, email: string, name: stri
             ...(isSuperAdmin ? { role: 'super_admin' } : {}),
           },
         })
-        .returning();
+        .returning(userSelectCols);
       userRow = inserted;
     } else {
       const nextRole = isSuperAdmin ? 'super_admin' : userRow.role;
@@ -316,7 +335,7 @@ export async function getOrCreateAuthUser(uid: string, email: string, name: stri
           tenantId: nextTenantId,
         })
         .where(eq(users.id, userRow.id))
-        .returning();
+        .returning(userSelectCols);
       userRow = updated ?? userRow;
     }
 
@@ -442,6 +461,8 @@ export async function getWorkspaceBundle(
           name: users.name,
           email: users.email,
           phone: users.phone,
+          ...(getUserProfileColumnSupport().hasGender ? { gender: users.gender } : {}),
+          ...(getUserProfileColumnSupport().hasDob ? { dob: users.dob } : {}),
           role: users.role,
           createdAt: users.createdAt,
         })
@@ -610,6 +631,8 @@ export async function getWorkspaceBundle(
         name: u.name,
         email: u.email,
         phone: u.phone,
+        gender: 'gender' in u && typeof u.gender === 'string' ? u.gender : '',
+        dob: 'dob' in u && typeof u.dob === 'string' ? u.dob : '',
         role: (u.role as UserRole) in ROLE_META ? (u.role as UserRole) : 'member',
         createdAt: u.createdAt.toISOString(),
       }));
@@ -1284,6 +1307,20 @@ export async function executeWorkspaceMutation(
         const nextHealthNotes = actorMeta.canAccessSensitiveAssessments
           ? String(payload.healthNotes ?? member.healthNotes).trim()
           : member.healthNotes;
+        const parsedWeight =
+          payload.weightKg !== undefined && payload.weightKg !== ''
+            ? Number(payload.weightKg)
+            : member.weightKg;
+        const parsedBodyFat =
+          payload.bodyFatPct !== undefined && payload.bodyFatPct !== ''
+            ? Number(payload.bodyFatPct)
+            : member.bodyFatPct;
+        const nextWeightKg = Number.isFinite(parsedWeight)
+          ? Math.max(0, Math.min(350, Math.round(parsedWeight)))
+          : member.weightKg;
+        const nextBodyFatPct = Number.isFinite(parsedBodyFat)
+          ? Math.max(0, Math.min(75, Math.round(parsedBodyFat)))
+          : member.bodyFatPct;
 
         const [updated] = await db
           .update(members)
@@ -1297,6 +1334,8 @@ export async function executeWorkspaceMutation(
             emergencyContact: nextEmergency,
             goals: nextGoals,
             healthNotes: nextHealthNotes,
+            weightKg: nextWeightKg,
+            bodyFatPct: nextBodyFatPct,
             branchId: targetBranch.id,
             assignedTrainerId,
             qrToken: `${tenant.slug.toUpperCase()}:${member.memberCode}:${targetBranch.code}`,
@@ -1327,6 +1366,171 @@ export async function executeWorkspaceMutation(
         });
 
         return { ok: true, member: updated };
+      }
+
+      case 'update_body_stats': {
+        const memberId = Number(payload.memberId);
+        const [member] = await db
+          .select()
+          .from(members)
+          .where(and(eq(members.id, memberId), eq(members.tenantId, tenantId)))
+          .limit(1);
+        if (!member) return { ok: false, error: 'Member not found.' };
+        if (!assertBranch(member.branchId)) {
+          return { ok: false, error: 'Forbidden: Member belongs to another branch.' };
+        }
+        const weightRaw = Number(payload.weightKg);
+        const bodyFatRaw = Number(payload.bodyFatPct);
+        const nextWeight = Number.isFinite(weightRaw)
+          ? Math.max(0, Math.min(350, Math.round(weightRaw)))
+          : member.weightKg;
+        const nextBodyFat = Number.isFinite(bodyFatRaw)
+          ? Math.max(0, Math.min(75, Math.round(bodyFatRaw)))
+          : member.bodyFatPct;
+        await db
+          .update(members)
+          .set({ weightKg: nextWeight, bodyFatPct: nextBodyFat })
+          .where(and(eq(members.id, member.id), eq(members.tenantId, tenantId)));
+        await db.insert(auditLogs).values({
+          tenantId,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'BODY_STATS_UPDATED',
+          entityType: 'Member',
+          entityId: member.memberCode,
+          details: `Updated body stats for ${member.fullName}: ${nextWeight}kg · ${nextBodyFat}% body fat.`,
+        });
+        return { ok: true };
+      }
+
+      case 'assign_pt_package': {
+        const memberId = Number(payload.memberId);
+        const ptPackageId = Number(payload.ptPackageId);
+        const trainerId = Number(payload.trainerId);
+        const paidNowInput = Number(payload.paidNowInr ?? -1);
+        const paymentMode = String(payload.paymentMode ?? 'UPI');
+        const discountInr = Math.max(0, Number(payload.discountInr ?? 0));
+
+        const [member] = await db
+          .select()
+          .from(members)
+          .where(and(eq(members.id, memberId), eq(members.tenantId, tenantId)))
+          .limit(1);
+        const [pkg] = await db
+          .select()
+          .from(ptPackages)
+          .where(and(eq(ptPackages.id, ptPackageId), eq(ptPackages.tenantId, tenantId)))
+          .limit(1);
+        const [trainer] = await db
+          .select()
+          .from(trainers)
+          .where(and(eq(trainers.id, trainerId), eq(trainers.tenantId, tenantId)))
+          .limit(1);
+
+        if (!member || !pkg || !trainer) {
+          return { ok: false, error: 'Please select a valid member, PT package, and active trainer.' };
+        }
+        if (!trainer.isActive) {
+          return { ok: false, error: 'Selected trainer must be active before assigning a PT package.' };
+        }
+        if (!assertBranch(member.branchId)) {
+          return { ok: false, error: 'Forbidden: Member belongs to another branch.' };
+        }
+
+        const startDate = new Date().toISOString().slice(0, 10);
+        const validUntil = calculateMembershipEndDate(startDate, pkg.validityDays, 0);
+
+        const [purchase] = await db
+          .insert(ptPurchases)
+          .values({
+            tenantId,
+            branchId: member.branchId,
+            memberId: member.id,
+            memberName: member.fullName,
+            packageId: pkg.id,
+            packageName: pkg.name,
+            trainerId: trainer.id,
+            trainerName: trainer.fullName,
+            totalSessions: pkg.sessionsCount,
+            remainingSessions: pkg.sessionsCount,
+            validUntil,
+            status: 'Active',
+          })
+          .returning();
+
+        if (!member.assignedTrainerId) {
+          await db
+            .update(members)
+            .set({ assignedTrainerId: trainer.id })
+            .where(and(eq(members.id, member.id), eq(members.tenantId, tenantId)));
+        }
+
+        const gst = calculateGstInvoice({
+          subtotalInr: pkg.priceInr,
+          discountInr,
+          gstRate: tenant.gstRate,
+        });
+        const existingInvoices = await db
+          .select({ id: invoices.id })
+          .from(invoices)
+          .where(eq(invoices.tenantId, tenantId));
+        const invoiceNumber = formatInvoiceNumber(
+          tenant.invoicePrefix,
+          existingInvoices.length + 1,
+        );
+        const paidInr =
+          paidNowInput >= 0 ? Math.min(gst.totalInr, Math.round(paidNowInput)) : 0;
+        const balanceDueInr = Math.max(0, gst.totalInr - paidInr);
+        const invStatus = balanceDueInr === 0 ? 'Paid' : paidInr > 0 ? 'Partial' : 'Unpaid';
+
+        const [inv] = await db
+          .insert(invoices)
+          .values({
+            tenantId,
+            branchId: member.branchId,
+            memberId: member.id,
+            memberName: member.fullName,
+            invoiceNumber,
+            description: `PT Package: ${pkg.name} (${pkg.sessionsCount} sessions) · ${trainer.fullName}`,
+            category: 'Personal Training',
+            subtotalInr: pkg.priceInr,
+            discountInr,
+            gstRate: tenant.gstRate,
+            gstAmountInr: gst.gstAmountInr,
+            totalInr: gst.totalInr,
+            paidInr,
+            balanceDueInr,
+            status: invStatus,
+            dueDate: startDate,
+          })
+          .returning();
+
+        if (paidInr > 0) {
+          await db.insert(payments).values({
+            tenantId,
+            branchId: member.branchId,
+            invoiceId: inv.id,
+            memberId: member.id,
+            amountInr: paidInr,
+            paymentMode,
+            referenceNo: `PT-${Date.now().toString().slice(-6)}`,
+            type: 'Payment',
+            reason: `PT enrollment (${pkg.name})`,
+            approvedBy: actor.email,
+          });
+        }
+
+        await db.insert(auditLogs).values({
+          tenantId,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'PT_PACKAGE_ASSIGNED',
+          entityType: 'Member',
+          entityId: member.memberCode,
+          details: `Assigned ${pkg.name} (${pkg.sessionsCount} sessions) with ${trainer.fullName}. Invoice ${invoiceNumber}.`,
+        });
+
+        return { ok: true, purchase };
       }
 
       case 'reset_member_password': {
@@ -1578,6 +1782,13 @@ export async function executeWorkspaceMutation(
         const endTime = String(payload.endTime ?? '');
         const notes = String(payload.notes ?? '').trim();
 
+        if (sessionType === 'Consultation' && !isConsultationModuleEnabled(tenant.modulesJson)) {
+          return {
+            ok: false,
+            error: 'Consultations module is disabled for this gym.',
+          };
+        }
+
         const [member] = await db
           .select()
           .from(members)
@@ -1683,6 +1894,137 @@ export async function executeWorkspaceMutation(
           status: 'Scheduled',
           notes,
           workoutSummary: sessionType === 'PT' ? 'Personal Coaching Session' : 'Wellness Consultation',
+        });
+
+        return { ok: true };
+      }
+
+      case 'log_pt_session': {
+        const memberId = Number(payload.memberId);
+        const trainerId = Number(payload.trainerId);
+        const branchId = Number(payload.branchId);
+        const statusRaw = String(payload.status ?? 'Completed');
+        const nextStatus: 'Completed' | 'Missed' =
+          statusRaw === 'Missed' ? 'Missed' : 'Completed';
+        const loggedDate = String(
+          payload.scheduledDate ?? new Date().toISOString().slice(0, 10),
+        ).slice(0, 10);
+        const workoutSummary = String(
+          payload.workoutSummary ?? 'Walk-in Personal Training Session',
+        )
+          .trim()
+          .slice(0, 200);
+        const notes = String(payload.notes ?? '').trim().slice(0, 500);
+
+        const [member] = await db
+          .select()
+          .from(members)
+          .where(and(eq(members.id, memberId), eq(members.tenantId, tenantId)))
+          .limit(1);
+        const [trainer] = await db
+          .select()
+          .from(trainers)
+          .where(and(eq(trainers.id, trainerId), eq(trainers.tenantId, tenantId)))
+          .limit(1);
+        if (!member || !trainer) {
+          return { ok: false, error: 'Valid member and active trainer are required.' };
+        }
+        if (!trainer.isActive) {
+          return { ok: false, error: 'This trainer is pending activation.' };
+        }
+        const effectiveBranchId = branchId || member.branchId;
+        if (!assertBranch(effectiveBranchId)) {
+          return { ok: false, error: 'Forbidden: You can only log sessions in your assigned branch.' };
+        }
+
+        let actorTrainerId: number | null = null;
+        if (actorRole === 'trainer') {
+          const [actorUser] = await db
+            .select({ name: users.name })
+            .from(users)
+            .where(sql`LOWER(${users.email}) = LOWER(${actor.email})`)
+            .limit(1);
+          if (actorUser) {
+            const [matchedTrainer] = await db
+              .select({ id: trainers.id })
+              .from(trainers)
+              .where(
+                and(
+                  eq(trainers.tenantId, tenantId),
+                  sql`LOWER(${trainers.fullName}) = LOWER(${actorUser.name})`,
+                ),
+              )
+              .limit(1);
+            actorTrainerId = matchedTrainer?.id ?? null;
+          }
+        }
+        const memberPurchases = await db
+          .select()
+          .from(ptPurchases)
+          .where(and(eq(ptPurchases.tenantId, tenantId), eq(ptPurchases.memberId, member.id)));
+
+        const pairCheck = canSchedulePtSessionForPair({
+          actorRole,
+          actorTrainerId,
+          requestedTrainerId: trainer.id,
+          member,
+          memberPurchases,
+          sessionType: 'PT',
+        });
+        if (!pairCheck.ok) {
+          return { ok: false, error: pairCheck.error };
+        }
+
+        const requestedPurchaseId = payload.purchaseId ? Number(payload.purchaseId) : null;
+        const activePurchase = requestedPurchaseId
+          ? memberPurchases.find((p) => p.id === requestedPurchaseId && p.status === 'Active')
+          : memberPurchases.find(
+              (p) => p.status === 'Active' && p.remainingSessions > 0,
+            );
+
+        const nowTime = new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(11, 16);
+
+        await db.insert(ptSessions).values({
+          tenantId,
+          branchId: effectiveBranchId,
+          purchaseId: activePurchase?.id ?? null,
+          memberId: member.id,
+          memberName: member.fullName,
+          trainerId: trainer.id,
+          trainerName: trainer.fullName,
+          sessionType: 'PT',
+          mode: 'In-Person',
+          scheduledDate: loggedDate,
+          startTime: nowTime,
+          endTime: nowTime,
+          status: nextStatus,
+          notes,
+          workoutSummary: workoutSummary || 'Personal Training Session',
+        });
+
+        if (activePurchase) {
+          const nextRemaining = deductPtSession(
+            activePurchase.remainingSessions,
+            'Scheduled',
+            nextStatus,
+          );
+          await db
+            .update(ptPurchases)
+            .set({
+              remainingSessions: nextRemaining,
+              status: nextRemaining === 0 ? 'Expired' : activePurchase.status,
+            })
+            .where(eq(ptPurchases.id, activePurchase.id));
+        }
+
+        await db.insert(auditLogs).values({
+          tenantId,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'PT_SESSION_LOGGED',
+          entityType: 'Member',
+          entityId: member.memberCode,
+          details: `Logged ${nextStatus} PT session for ${member.fullName} with ${trainer.fullName} on ${loggedDate}.`,
         });
 
         return { ok: true };
@@ -2214,7 +2556,14 @@ export async function executeWorkspaceMutation(
         }
 
         const [targetUser] = await db
-          .select()
+          .select({
+            id: users.id,
+            tenantId: users.tenantId,
+            branchId: users.branchId,
+            email: users.email,
+            name: users.name,
+            role: users.role,
+          })
           .from(users)
           .where(and(eq(users.id, userId), eq(users.tenantId, tenantId)))
           .limit(1);
@@ -2351,6 +2700,50 @@ export async function executeWorkspaceMutation(
         return { ok: true };
       }
 
+      case 'toggle_tenant_module': {
+        if (!actorMeta.canManageTenants) {
+          return { ok: false, error: 'Forbidden: Only Super Admin can manage gym modules.' };
+        }
+        const targetId = Number(payload.targetTenantId);
+        const moduleKey = String(payload.moduleKey ?? '').trim();
+        const enabled = Boolean(payload.enabled);
+        const allowedModules = new Set([
+          'consultations',
+          'qrAttendance',
+          'gstBilling',
+          'ptPortal',
+          'websiteCms',
+          'whatsappReminders',
+        ]);
+        if (!allowedModules.has(moduleKey)) {
+          return { ok: false, error: 'Invalid module key.' };
+        }
+        const [targetTenant] = await db
+          .select()
+          .from(tenants)
+          .where(eq(tenants.id, targetId))
+          .limit(1);
+        if (!targetTenant) {
+          return { ok: false, error: 'Gym tenant not found.' };
+        }
+        const nextJson = toggleTenantModuleJson(targetTenant.modulesJson, moduleKey, enabled);
+        await db
+          .update(tenants)
+          .set({ modulesJson: nextJson })
+          .where(eq(tenants.id, targetTenant.id));
+
+        await db.insert(auditLogs).values({
+          tenantId: targetTenant.id,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'TENANT_MODULE_UPDATED',
+          entityType: 'Tenant',
+          entityId: targetTenant.slug,
+          details: `${enabled ? 'Enabled' : 'Disabled'} ${moduleKey} module for ${targetTenant.name}.`,
+        });
+        return { ok: true, modulesJson: nextJson };
+      }
+
       case 'save_assessment_draft':
       case 'submit_assessment': {
         const isSubmit = action === 'submit_assessment';
@@ -2379,16 +2772,54 @@ export async function executeWorkspaceMutation(
           return { ok: false, error: 'Forbidden: Member belongs to another branch.' };
         }
 
-        if (PT_ONLY_ASSESSMENT_TYPES.includes(assessmentType as (typeof PT_ONLY_ASSESSMENT_TYPES)[number])) {
-          const memberPtPurchases = await db
-            .select({ id: ptPurchases.id })
-            .from(ptPurchases)
-            .where(and(eq(ptPurchases.tenantId, tenantId), eq(ptPurchases.memberId, member.id)))
+        let actorTrainerId: number | null = null;
+        if (actorRole === 'trainer') {
+          const [actorUser] = await db
+            .select({ name: users.name })
+            .from(users)
+            .where(sql`LOWER(${users.email}) = LOWER(${actor.email})`)
             .limit(1);
-          if (memberPtPurchases.length === 0 && actor.role === 'member') {
+          if (actorUser) {
+            const [matchedTrainer] = await db
+              .select({ id: trainers.id })
+              .from(trainers)
+              .where(
+                and(
+                  eq(trainers.tenantId, tenantId),
+                  sql`LOWER(${trainers.fullName}) = LOWER(${actorUser.name})`,
+                ),
+              )
+              .limit(1);
+            actorTrainerId = matchedTrainer?.id ?? null;
+          }
+        }
+
+        const memberPtPurchases = await db
+          .select({
+            id: ptPurchases.id,
+            memberId: ptPurchases.memberId,
+            trainerId: ptPurchases.trainerId,
+            status: ptPurchases.status,
+          })
+          .from(ptPurchases)
+          .where(and(eq(ptPurchases.tenantId, tenantId), eq(ptPurchases.memberId, member.id)));
+
+        const fillCheck = canFillAssessmentForm({
+          actorRole,
+          actorTrainerId,
+          assessmentType,
+          member,
+          memberPurchases: memberPtPurchases,
+        });
+        if (!fillCheck.ok) {
+          return { ok: false, error: fillCheck.error };
+        }
+
+        if (PT_ONLY_ASSESSMENT_TYPES.includes(assessmentType as (typeof PT_ONLY_ASSESSMENT_TYPES)[number])) {
+          if (memberPtPurchases.length === 0 && actorRole !== 'super_admin' && actorRole !== 'gym_owner' && actorRole !== 'branch_manager') {
             return {
               ok: false,
-              error: 'This questionnaire is restricted to active Personal Training (PT) clients.',
+              error: 'This questionnaire is restricted to Personal Training (PT) clients.',
             };
           }
         }
@@ -2720,6 +3151,16 @@ export async function executeWorkspaceMutation(
         if (!member) return { ok: false, error: 'Member not found.' };
         if (!assertBranch(member.branchId)) {
           return { ok: false, error: 'Forbidden: Member belongs to another branch.' };
+        }
+        const fitnessFillCheck = canFillAssessmentForm({
+          actorRole,
+          actorTrainerId: null,
+          assessmentType: 'FITNESS_TEST',
+          member,
+          memberPurchases: [],
+        });
+        if (!fitnessFillCheck.ok) {
+          return { ok: false, error: fitnessFillCheck.error };
         }
 
         const existingVersions = await db

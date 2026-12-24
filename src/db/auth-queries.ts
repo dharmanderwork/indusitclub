@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
 import { and, eq, ne, sql } from 'drizzle-orm';
 import { db } from './index.ts';
-import { ensureDatabaseReady } from './bootstrap.ts';
-import { trainers, users } from './schema.ts';
+import { ensureDatabaseReady, getUserProfileColumnSupport } from './bootstrap.ts';
+import { members, trainers, users } from './schema.ts';
 import { ensureMemberProfileForAuthUser, resolveConfiguredTenant } from './queries.ts';
 import {
   hashPassword,
@@ -26,7 +26,37 @@ export async function ensureAuthSchema(): Promise<void> {
   authSchemaEnsured = true;
 }
 
-function toSafeUser(row: typeof users.$inferSelect): AuthenticatedUser {
+function userSelectShape() {
+  const { hasGender, hasDob } = getUserProfileColumnSupport();
+  return {
+    id: users.id,
+    uid: users.uid,
+    tenantId: users.tenantId,
+    branchId: users.branchId,
+    name: users.name,
+    email: users.email,
+    phone: users.phone,
+    role: users.role,
+    passwordHash: users.passwordHash,
+    createdAt: users.createdAt,
+    ...(hasGender ? { gender: users.gender } : {}),
+    ...(hasDob ? { dob: users.dob } : {}),
+  };
+}
+
+function toSafeUser(row: {
+  id: number;
+  uid: string;
+  tenantId: number;
+  branchId: number | null;
+  name: string;
+  email: string;
+  phone: string;
+  role: string;
+  createdAt: Date;
+  gender?: string | null;
+  dob?: string | null;
+}): AuthenticatedUser {
   return {
     id: row.id,
     uid: row.uid,
@@ -35,6 +65,8 @@ function toSafeUser(row: typeof users.$inferSelect): AuthenticatedUser {
     name: row.name,
     email: row.email,
     phone: row.phone,
+    gender: row.gender ?? '',
+    dob: row.dob ?? '',
     role: row.role as UserRole,
     createdAt: row.createdAt.toISOString(),
   };
@@ -80,8 +112,9 @@ export async function registerUserAccount(params: {
   const superAdminExists = await hasConfiguredSuperAdminPassword();
   const canClaimSuperAdmin = isOwnerEmail && (matchesSetupCode || !superAdminExists);
 
+  const selectShape = userSelectShape();
   const [existing] = await db
-    .select()
+    .select(selectShape)
     .from(users)
     .where(eq(users.email, email))
     .limit(1);
@@ -99,7 +132,7 @@ export async function registerUserAccount(params: {
           passwordHash,
         })
         .where(eq(users.id, existing.id))
-        .returning();
+        .returning(selectShape);
       return { ok: true, user: toSafeUser(updated ?? existing) };
     }
     return {
@@ -122,7 +155,7 @@ export async function registerUserAccount(params: {
       role: assignedRole,
       passwordHash,
     })
-    .returning();
+    .returning(selectShape);
 
   if (assignedRole === 'member') {
     await ensureMemberProfileForAuthUser({
@@ -148,7 +181,7 @@ export async function authenticateUserWithPassword(params: {
   }
 
   const [row] = await db
-    .select()
+    .select(userSelectShape())
     .from(users)
     .where(eq(users.email, email))
     .limit(1);
@@ -226,4 +259,64 @@ export async function changeOwnPassword(params: {
 
   return { ok: true };
 }
+
+export async function updateOwnProfile(params: {
+  userId: number;
+  name: string;
+  phone: string;
+  gender: string;
+  dob: string;
+}): Promise<{ ok: true; user: AuthenticatedUser } | { ok: false; error: string; status: number }> {
+  await ensureAuthSchema();
+  const name = String(params.name ?? '').trim().slice(0, 120);
+  const phone = String(params.phone ?? '').trim().slice(0, 40);
+  const allowedGenders = new Set(['', 'Male', 'Female', 'Non-binary', 'Prefer not to say']);
+  const genderRaw = String(params.gender ?? '').trim();
+  const gender = allowedGenders.has(genderRaw) ? genderRaw : 'Prefer not to say';
+  const dobRaw = String(params.dob ?? '').trim();
+  const dob = dobRaw && /^\d{4}-\d{2}-\d{2}$/.test(dobRaw) ? dobRaw : '';
+
+  if (name.length < 2) {
+    return { ok: false, error: 'Please enter a valid full name.', status: 400 };
+  }
+  if (dobRaw && !dob) {
+    return { ok: false, error: 'Please enter a valid date of birth (YYYY-MM-DD).', status: 400 };
+  }
+
+  const { hasGender, hasDob } = getUserProfileColumnSupport();
+  const patch: Partial<typeof users.$inferInsert> = { name, phone };
+  if (hasGender) patch.gender = gender;
+  if (hasDob) patch.dob = dob;
+
+  const [updated] = await db
+    .update(users)
+    .set(patch)
+    .where(eq(users.id, params.userId))
+    .returning(userSelectShape());
+
+  if (!updated) {
+    return { ok: false, error: 'Account not found.', status: 404 };
+  }
+
+  if (updated.role === 'member') {
+    const memberPatch: Partial<typeof members.$inferInsert> = {
+      fullName: name,
+    };
+    if (phone) memberPatch.phone = phone;
+    if (gender) memberPatch.gender = gender;
+    if (dob) memberPatch.dob = dob;
+    await db
+      .update(members)
+      .set(memberPatch)
+      .where(
+        and(
+          eq(members.tenantId, updated.tenantId),
+          sql`LOWER(${members.email}) = LOWER(${updated.email})`,
+        ),
+      );
+  }
+
+  return { ok: true, user: toSafeUser(updated) };
+}
+
 

@@ -15,6 +15,7 @@ import type {
   AssessmentRecord,
   AttendanceRecordItem,
   BranchRecord,
+  FitnessTestSnapshotRecord,
   InvoiceRecord,
   LeadRecord,
   MemberRecord,
@@ -31,7 +32,9 @@ import {
   calculateGstInvoice,
   canApprovePendingMember,
   formatInr,
+  getMemberTypeLabel,
   isLeadConverted,
+  isPtMember,
   isWebsiteSignupMember,
   resolveMemberRegistrationStatus,
 } from '@/lib/gym-rules';
@@ -52,6 +55,7 @@ interface MembersViewProps {
   ptPurchases?: PtPurchaseRecord[];
   ptSessions?: PtSessionRecord[];
   assessments?: AssessmentRecord[];
+  fitnessSnapshots?: FitnessTestSnapshotRecord[];
   canAccessSensitiveAssessments?: boolean;
   canRegisterMember?: boolean;
   canEditMember?: boolean;
@@ -67,6 +71,7 @@ interface MembersViewProps {
   onRegisterMember: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string; warning?: string }>;
   onApproveMember?: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string; warning?: string }>;
   onUpdateMember?: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
+  onAssignPtPackage?: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
   onResetMemberPassword?: (payload: { memberId: number; newPassword: string }) => Promise<{ ok: boolean; error?: string }>;
   onFreezeOrRenew: (payload: {
     memberId: number;
@@ -91,6 +96,7 @@ export function PortalMembersView({
   ptPurchases = [],
   ptSessions = [],
   assessments = [],
+  fitnessSnapshots = [],
   canAccessSensitiveAssessments = true,
   canRegisterMember = true,
   canEditMember = false,
@@ -106,12 +112,14 @@ export function PortalMembersView({
   onRegisterMember,
   onApproveMember,
   onUpdateMember,
+  onAssignPtPackage,
   onResetMemberPassword,
   onFreezeOrRenew,
 }: MembersViewProps) {
   const [tab, setTab] = useState<'members' | 'approvals' | 'leads'>('members');
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('All');
+  const [memberTypeFilter, setMemberTypeFilter] = useState<'all' | 'pt' | 'regular'>('all');
   const [showRegister, setShowRegister] = useState(false);
   const [selectedMemberId, setSelectedMemberId] = useState<number | null>(null);
   const [approvingMember, setApprovingMember] = useState<MemberRecord | null>(null);
@@ -171,10 +179,19 @@ export function PortalMembersView({
       })
     : null;
 
+  const ptMemberCount = useMemo(
+    () => members.filter((m) => isPtMember(m.id, ptPurchases)).length,
+    [members, ptPurchases],
+  );
+  const regularMemberCount = members.length - ptMemberCount;
+
   const filteredMembers = useMemo(() => {
     const q = query.trim().toLowerCase();
     return members.filter((m) => {
       if (statusFilter !== 'All' && m.status !== statusFilter) return false;
+      const hasPt = isPtMember(m.id, ptPurchases);
+      if (memberTypeFilter === 'pt' && !hasPt) return false;
+      if (memberTypeFilter === 'regular' && hasPt) return false;
       if (!q) return true;
       return (
         m.fullName.toLowerCase().includes(q) ||
@@ -183,7 +200,7 @@ export function PortalMembersView({
         m.email.toLowerCase().includes(q)
       );
     });
-  }, [members, query, statusFilter]);
+  }, [members, query, statusFilter, memberTypeFilter, ptPurchases]);
 
   function exportCsv() {
     const header = ['Member ID', 'Name', 'Phone', 'Email', 'Branch', 'Plan', 'Status', 'End Date'];
@@ -311,22 +328,26 @@ export function PortalMembersView({
         member={selectedMember}
         branches={branches}
         trainers={trainers}
+        ptPackages={ptPackages}
         attendance={attendance}
         invoices={invoices}
         payments={payments}
         ptPurchases={ptPurchases}
         ptSessions={ptSessions}
         assessments={assessments}
+        fitnessSnapshots={fitnessSnapshots}
         canAccessSensitiveAssessments={canAccessSensitiveAssessments}
         canFreezeOrRenew={canFreezeOrRenew}
         canViewBillingSummary={canViewBillingSummary}
         canEditMember={canEditMember}
         canResetMemberPassword={canResetMemberPassword}
+        showPricing={canViewBillingSummary}
         isBranchLocked={isBranchLocked}
         onBack={() => setSelectedMemberId(null)}
         onOpenAssessments={onOpenAssessments}
         onFreezeOrRenew={onFreezeOrRenew}
         onUpdateMember={onUpdateMember}
+        onAssignPtPackage={onAssignPtPackage}
         onResetMemberPassword={onResetMemberPassword}
       />
     );
@@ -386,12 +407,12 @@ export function PortalMembersView({
       )}
 
       {/* Tab & Filter Bar */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="inline-flex flex-wrap items-center gap-1 rounded-[12px] bg-[#F4F4F5] p-1 self-start">
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+        <div className="inline-flex items-center gap-1 rounded-[12px] bg-[#F4F4F5] p-1 self-start shrink-0 overflow-x-auto max-w-full">
           <button
             type="button"
             onClick={() => setTab('members')}
-            className={`rounded-[8px] px-3.5 py-1.5 text-[13px] font-medium transition-colors duration-150 ${
+            className={`rounded-[8px] px-3 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors duration-150 ${
               tab === 'members' ? 'bg-white text-black shadow-xs' : 'text-[#737373] hover:text-black'
             }`}
           >
@@ -401,22 +422,22 @@ export function PortalMembersView({
             <button
               type="button"
               onClick={() => setTab('approvals')}
-              className={`rounded-[8px] px-3.5 py-1.5 text-[13px] font-medium transition-colors duration-150 ${
+              className={`rounded-[8px] px-3 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors duration-150 ${
                 tab === 'approvals' ? 'bg-white text-black shadow-xs' : 'text-[#D97706] hover:text-black'
               }`}
             >
-              Pending approvals ({pendingMembers.length})
+              Pending ({pendingMembers.length})
             </button>
           )}
           {canViewLeads && (
             <button
               type="button"
               onClick={() => setTab('leads')}
-              className={`rounded-[8px] px-3.5 py-1.5 text-[13px] font-medium transition-colors duration-150 ${
+              className={`rounded-[8px] px-3 py-1.5 text-[13px] font-medium whitespace-nowrap transition-colors duration-150 ${
                 tab === 'leads' ? 'bg-white text-black shadow-xs' : 'text-[#737373] hover:text-black'
               }`}
             >
-              Website leads ({leads.length})
+              Leads ({leads.length})
             </button>
           )}
         </div>
@@ -433,6 +454,26 @@ export function PortalMembersView({
                 placeholder="Name, ID, phone..."
                 className="w-full h-10 rounded-[12px] border border-black/15 bg-white pl-9 pr-3 text-[13px] text-black focus:border-[#2667FF] focus:outline-none"
               />
+            </div>
+            <div className="inline-flex flex-wrap items-center gap-1 rounded-[12px] bg-[#F4F4F5] p-1">
+              {([
+                { id: 'all', label: `All (${members.length})` },
+                { id: 'pt', label: `PT (${ptMemberCount})` },
+                { id: 'regular', label: `Regular (${regularMemberCount})` },
+              ] as const).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setMemberTypeFilter(item.id)}
+                  className={`rounded-[8px] px-2.5 py-1 text-[12px] font-medium tabular-nums transition-colors duration-150 ${
+                    memberTypeFilter === item.id
+                      ? 'bg-white text-[#2667FF] shadow-xs'
+                      : 'text-[#737373] hover:text-black'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
             </div>
             <div className="inline-flex flex-wrap items-center gap-1 rounded-[12px] bg-[#F4F4F5] p-1">
               {['All', 'Active', 'Pending Approval', 'Frozen', 'Expired'].map((st) => (
@@ -511,13 +552,16 @@ export function PortalMembersView({
                 <tr className="border-b border-black/[0.08] text-[12px] font-medium text-[#737373]">
                   <th className="py-3 px-4">Member</th>
                   <th className="py-3 px-4">Branch</th>
+                  <th className="py-3 px-4">Type</th>
                   <th className="py-3 px-4">Plan &amp; Validity</th>
                   <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-black/[0.06] text-[13px]">
-                {filteredMembers.map((member) => (
+                {filteredMembers.map((member) => {
+                  const typeLabel = getMemberTypeLabel(member.id, ptPurchases);
+                  return (
                   <tr key={member.id} className="hover:bg-[#FAFAFA] transition-colors duration-150">
                     <td className="py-3.5 px-4">
                       <p className="font-medium text-black">{member.fullName}</p>
@@ -527,6 +571,15 @@ export function PortalMembersView({
                     </td>
                     <td className="py-3.5 px-4 text-[#262626]">
                       {branchMap.get(member.branchId) ?? 'Primary Branch'}
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <span
+                        className={`text-[12px] font-medium ${
+                          typeLabel === 'PT Member' ? 'text-[#2667FF]' : 'text-[#737373]'
+                        }`}
+                      >
+                        {typeLabel}
+                      </span>
                     </td>
                     <td className="py-3.5 px-4">
                       <p className="text-black">{member.planName}</p>
@@ -559,7 +612,8 @@ export function PortalMembersView({
                       </button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

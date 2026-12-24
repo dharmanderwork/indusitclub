@@ -14,6 +14,7 @@ import type {
   AttendanceRecordItem,
   AuditLogRecord,
   BranchRecord,
+  FitnessTestSnapshotRecord,
   InvoiceRecord,
   MemberRecord,
   MembershipPlanRecord,
@@ -23,7 +24,11 @@ import type {
   TenantRecord,
   TrainerRecord,
 } from '@/lib/types';
-import { formatInr } from '@/lib/gym-rules';
+import {
+  formatInr,
+  isConsultationModuleEnabled,
+  resolveBodyStatsDisplay,
+} from '@/lib/gym-rules';
 import { QrPass } from './QrPass';
 import { AttendanceCalendarView } from './AttendanceCalendarView';
 
@@ -820,6 +825,11 @@ interface TenantsViewProps {
     city: string;
   }) => Promise<{ ok: boolean; error?: string }>;
   onToggleTenantStatus: (targetTenantId: number, nextStatus: 'Active' | 'Suspended') => Promise<void>;
+  onToggleTenantModule?: (
+    targetTenantId: number,
+    moduleKey: string,
+    enabled: boolean,
+  ) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export function PortalTenantsView({
@@ -829,6 +839,7 @@ export function PortalTenantsView({
   onSwitchTenant,
   onCreateTenant,
   onToggleTenantStatus,
+  onToggleTenantModule,
 }: TenantsViewProps) {
   const [name, setName] = useState('');
   const [domain, setDomain] = useState('');
@@ -899,6 +910,45 @@ export function PortalTenantsView({
                       {t.status}
                     </span>
                   </p>
+                  {onToggleTenantModule && (
+                    <div className="mt-2.5 flex items-center gap-3 pt-2 border-t border-black/[0.06]">
+                      <span className="text-[12px] text-[#737373]">Consultations module</span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={isConsultationModuleEnabled(t.modulesJson)}
+                        onClick={() =>
+                          void onToggleTenantModule(
+                            t.id,
+                            'consultations',
+                            !isConsultationModuleEnabled(t.modulesJson),
+                          )
+                        }
+                        className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
+                          isConsultationModuleEnabled(t.modulesJson)
+                            ? 'bg-[#2667FF]'
+                            : 'bg-black/15'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                            isConsultationModuleEnabled(t.modulesJson)
+                              ? 'translate-x-6'
+                              : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                      <span
+                        className={`text-[12px] font-medium ${
+                          isConsultationModuleEnabled(t.modulesJson)
+                            ? 'text-[#2667FF]'
+                            : 'text-[#737373]'
+                        }`}
+                      >
+                        {isConsultationModuleEnabled(t.modulesJson) ? 'Enabled' : 'Hidden'}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
@@ -1042,6 +1092,7 @@ interface MemberHomeProps {
   attendance: AttendanceRecordItem[];
   ptPurchases: PtPurchaseRecord[];
   ptSessions: PtSessionRecord[];
+  fitnessSnapshots?: FitnessTestSnapshotRecord[];
 }
 
 export function PortalMemberHomeView({
@@ -1052,6 +1103,7 @@ export function PortalMemberHomeView({
   attendance,
   ptPurchases,
   ptSessions,
+  fitnessSnapshots = [],
 }: MemberHomeProps) {
   if (!member) {
     return (
@@ -1068,9 +1120,20 @@ export function PortalMemberHomeView({
     : null;
 
   const isPendingApproval = member.status === 'Pending Approval';
-  const memberPt = ptPurchases.find((p) => p.memberId === member.id);
+  const memberPt = ptPurchases.find(
+    (p) => p.memberId === member.id && p.status !== 'Cancelled' && p.status !== 'Expired',
+  );
   const memberSessions = ptSessions.filter((s) => s.memberId === member.id);
   const memberAttendance = attendance.filter((a) => a.memberId === member.id);
+  const latestSnapshot =
+    fitnessSnapshots
+      .filter((s) => s.memberId === member.id)
+      .sort((a, b) => Date.parse(b.recordedAt) - Date.parse(a.recordedAt))[0] ?? null;
+  const bodyStats = resolveBodyStatsDisplay({
+    memberWeightKg: member.weightKg,
+    memberBodyFatPct: member.bodyFatPct,
+    latestSnapshot,
+  });
   const usedPtSessions = memberPt
     ? Math.max(0, memberPt.totalSessions - memberPt.remainingSessions)
     : 0;
@@ -1079,11 +1142,11 @@ export function PortalMemberHomeView({
     <div className="space-y-5">
       {/* Member Identity Card — Liquid Glass Featured */}
       <div className="liquid-glass-featured rounded-[20px] p-6">
-        <div className="flex items-center justify-between text-[12px] text-white/80">
-          <span>
-            {tenant.name} · Home branch: {homeBranchName}
+        <div className="flex items-start justify-between gap-3 text-[12px] text-white/80">
+          <span className="min-w-0 truncate">
+            {tenant.name} · {homeBranchName}
           </span>
-          <span className="font-mono tabular-nums">{member.memberCode}</span>
+          <span className="font-mono tabular-nums whitespace-nowrap shrink-0">{member.memberCode}</span>
         </div>
         <h1 className="font-display mt-2 text-[24px] font-semibold tracking-[-0.025em] text-white">
           Welcome back, {member.fullName.split(' ')[0]}
@@ -1106,10 +1169,10 @@ export function PortalMemberHomeView({
               {memberPt ? `${memberPt.remainingSessions}/${memberPt.totalSessions}` : 'None'}
             </p>
           </div>
-          <div>
+          <div className="min-w-0">
             <p className="text-[11px] text-white/75">Body stats</p>
-            <p className="font-display text-[17px] font-semibold text-white">
-              {member.weightKg}kg · {member.bodyFatPct}%
+            <p className="font-display text-[14px] sm:text-[17px] font-semibold text-white whitespace-nowrap">
+              {bodyStats.label}
             </p>
           </div>
         </div>
@@ -1159,10 +1222,18 @@ export function PortalMemberHomeView({
                 {member.status}
               </p>
             </div>
-            <div>
+            <div className="min-w-0">
               <p className="text-[11px] text-[#737373]">Validity</p>
-              <p className="font-medium text-black">
-                {isPendingApproval ? 'Pending assignment' : `${member.startDate} → ${member.endDate}`}
+              <p className="font-medium text-black text-[12px] sm:text-[13px] flex flex-wrap items-center gap-x-1">
+                {isPendingApproval ? (
+                  'Pending assignment'
+                ) : (
+                  <>
+                    <span className="whitespace-nowrap">{member.startDate}</span>
+                    <span className="text-[#737373]">→</span>
+                    <span className="whitespace-nowrap">{member.endDate}</span>
+                  </>
+                )}
               </p>
             </div>
           </div>
@@ -1238,11 +1309,11 @@ export function PortalMemberHomeView({
 
         <section className="md:col-span-7 liquid-glass-card rounded-[18px] p-5 space-y-4">
           <h2 className="font-display text-[17px] font-semibold text-black">
-            PT session logs &amp; schedule
+            PT session logs
           </h2>
           {memberSessions.length === 0 ? (
             <p className="text-[13px] text-[#737373]">
-              No sessions logged yet. Your assigned trainer schedules and updates your PT sessions.
+              No sessions logged yet. Sessions appear here as your trainer completes them.
             </p>
           ) : (
             <div className="divide-y divide-black/[0.06]">
@@ -1265,7 +1336,7 @@ export function PortalMemberHomeView({
                     </span>
                   </div>
                   <p className="font-mono text-[11px] text-[#0550AE] tabular-nums mt-0.5">
-                    {s.scheduledDate} · {s.startTime}–{s.endTime}
+                    {s.scheduledDate}
                   </p>
                   {s.notes && <p className="text-[12px] text-[#737373] mt-1">{s.notes}</p>}
                 </div>
@@ -1275,7 +1346,7 @@ export function PortalMemberHomeView({
 
           <div className="border-t border-black/[0.08] pt-3">
             <p className="text-[12px] font-medium text-[#737373] mb-2">
-              Recent studio visits ({memberAttendance.length})
+              Recent attendance ({memberAttendance.length})
             </p>
             {memberAttendance.length === 0 ? (
               <p className="text-[12px] text-[#737373]">No check-ins recorded yet.</p>
@@ -1288,9 +1359,8 @@ export function PortalMemberHomeView({
                     <p key={a.id} className="flex items-start gap-2">
                       <CheckCircle2 className="h-3.5 w-3.5 text-[#16A34A] shrink-0 mt-0.5" />
                       <span>
-                        Checked in at <strong className="font-medium text-black">{visitedName}</strong>
-                        {isVisiting ? ' (Visiting branch · Same-day PT enabled)' : ' (Home branch)'} ·{' '}
-                        {a.method} · {a.checkOutAt ? 'Completed visit' : 'Currently in club'}
+                        Attended <strong className="font-medium text-black">{visitedName}</strong>
+                        {isVisiting ? ' (Visiting)' : ''} · {a.method}
                       </span>
                     </p>
                   );
@@ -1301,12 +1371,13 @@ export function PortalMemberHomeView({
         </section>
       </div>
 
-      {/* Interactive Check-in / Check-out Calendar & Daily Workout Time */}
+      {/* Attendance Calendar — Trainee view hides workout duration */}
       <AttendanceCalendarView
         attendance={memberAttendance}
         branches={branches}
         homeBranchId={member.branchId}
-        title="My attendance & workout time calendar"
+        title="My attendance calendar"
+        showDuration={false}
       />
     </div>
   );

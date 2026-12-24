@@ -39,6 +39,16 @@ interface PtConsultProps {
     endTime: string;
     notes: string;
   }) => Promise<{ ok: boolean; error?: string }>;
+  onLogPtSession?: (payload: {
+    memberId: number;
+    trainerId: number;
+    branchId: number;
+    purchaseId: number | null;
+    scheduledDate: string;
+    status: 'Completed' | 'Missed';
+    workoutSummary: string;
+    notes: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
   onUpdateSessionStatus: (payload: {
     sessionId: number;
     status: 'Scheduled' | 'Completed' | 'Missed' | 'Cancelled';
@@ -62,6 +72,7 @@ export function PortalPtAndConsultationsView({
   coachProfile,
   todayVisitingBranchId = null,
   onScheduleSession,
+  onLogPtSession,
   onUpdateSessionStatus,
 }: PtConsultProps) {
   const isConsult = modeView === 'consultations';
@@ -157,6 +168,8 @@ export function PortalPtAndConsultationsView({
   const [scheduledDate, setScheduledDate] = useState(todayIst);
   const [startTime, setStartTime] = useState('10:00');
   const [endTime, setEndTime] = useState('11:00');
+  const [logStatus, setLogStatus] = useState<'Completed' | 'Missed'>('Completed');
+  const [workoutSummary, setWorkoutSummary] = useState('');
   const [notes, setNotes] = useState('');
   const [bookingError, setBookingError] = useState('');
   const [bookingSuccess, setBookingSuccess] = useState('');
@@ -188,10 +201,42 @@ export function PortalPtAndConsultationsView({
     (p) => p.memberId === effectiveMemberId && p.remainingSessions > 0,
   );
 
-  async function handleSchedule(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setBookingError('');
     setBookingSuccess('');
+
+    if (!isConsult && onLogPtSession) {
+      if (!effectiveMemberId) {
+        setBookingError('Select a trainee to log this session.');
+        return;
+      }
+      setSubmitting(true);
+      try {
+        const res = await onLogPtSession({
+          memberId: effectiveMemberId,
+          trainerId: effectiveTrainerId,
+          branchId: effectiveBranchId,
+          purchaseId: activePurchaseForMember ? activePurchaseForMember.id : null,
+          scheduledDate,
+          status: logStatus,
+          workoutSummary: workoutSummary.trim() || 'Personal Training Session',
+          notes,
+        });
+        if (!res.ok) {
+          setBookingError(res.error ?? 'Could not log PT session.');
+        } else {
+          setBookingSuccess(
+            `${logStatus === 'Completed' ? 'Session logged' : 'No-show recorded'} for ${selectedMemberObj?.fullName ?? 'trainee'} on ${scheduledDate}.`,
+          );
+          setWorkoutSummary('');
+          setNotes('');
+        }
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
 
     if (
       hasBookingConflict(ptSessions, {
@@ -202,7 +247,7 @@ export function PortalPtAndConsultationsView({
       })
     ) {
       setBookingError(
-        `Conflict detected: this ${isConsult ? 'consultant' : 'trainer'} already has an overlapping booking on ${scheduledDate} (${startTime}–${endTime}).`,
+        `Conflict detected: this consultant already has an overlapping booking on ${scheduledDate} (${startTime}–${endTime}).`,
       );
       return;
     }
@@ -213,8 +258,8 @@ export function PortalPtAndConsultationsView({
         memberId: effectiveMemberId,
         trainerId: effectiveTrainerId,
         branchId: effectiveBranchId,
-        purchaseId: !isConsult && activePurchaseForMember ? activePurchaseForMember.id : null,
-        sessionType: isConsult ? 'Consultation' : 'PT',
+        purchaseId: null,
+        sessionType: 'Consultation',
         mode: sessionMode,
         scheduledDate,
         startTime,
@@ -222,11 +267,11 @@ export function PortalPtAndConsultationsView({
         notes,
       });
       if (!res.ok) {
-        setBookingError(res.error ?? 'Could not schedule session.');
+        setBookingError(res.error ?? 'Could not schedule consultation.');
       } else {
         const bookedBranchName = branchNameById.get(effectiveBranchId) ?? 'your branch';
         setBookingSuccess(
-          `${isConsult ? 'Consultation' : 'PT session'} confirmed at ${bookedBranchName} for ${scheduledDate} (${startTime}–${endTime}).`,
+          `Consultation confirmed at ${bookedBranchName} for ${scheduledDate} (${startTime}–${endTime}).`,
         );
         setNotes('');
       }
@@ -240,13 +285,13 @@ export function PortalPtAndConsultationsView({
       <div>
         <p className="text-[12px] text-[#737373]">
           {isMemberView && homeBranch
-            ? `Home branch: ${homeBranch.name}${visitingBranch ? ` · Visiting ${visitingBranch.name} today (same-day PT unlocked)` : ''}`
+            ? `Home branch: ${homeBranch.name}${visitingBranch ? ` · Visiting ${visitingBranch.name} today` : ''}`
             : isConsult
-              ? 'Diet, sports nutrition & physiotherapy appointments with conflict protection'
-              : 'Personal training packages, session credits & automated balance deduction'}
+              ? 'Wellness consultations & appointment slots'
+              : 'Walk-in session logging · Credits deduct automatically'}
         </p>
         <h1 className="font-display text-[24px] sm:text-[28px] font-semibold tracking-[-0.025em] text-black">
-          {isConsult ? 'Consultations & wellness care' : 'Personal training portal'}
+          {isConsult ? 'Consultations' : 'Personal training'}
         </h1>
       </div>
 
@@ -358,8 +403,8 @@ export function PortalPtAndConsultationsView({
             </h2>
             <p className="text-[13px] text-[#24292F] leading-relaxed">
               {isConsult
-                ? 'Consultations are scheduled by your studio desk or consultant. Your upcoming and completed visits appear in the calendar.'
-                : 'Sessions are scheduled and logged by your assigned trainer. Track your completed workouts and remaining session credits here.'}
+                ? 'Consultations are booked by the studio desk or consultant.'
+                : 'Sessions appear here once your trainer logs your visit.'}
             </p>
             {currentMember && (
               <div className="rounded-[12px] border border-black/[0.06] bg-white/70 p-3.5 text-[13px] space-y-1">
@@ -373,13 +418,15 @@ export function PortalPtAndConsultationsView({
         ) : (
         <section className="lg:col-span-5 liquid-glass-card rounded-[16px] p-5 sm:p-6">
           <h2 className="font-display text-[18px] font-semibold tracking-[-0.025em] text-black mb-1">
-            {isConsult ? 'Book consultation slot' : 'Schedule PT session'}
+            {isConsult ? 'Book consultation slot' : 'Log PT session'}
           </h2>
           <p className="text-[12px] text-[#737373] mb-4">
-            Overlap detection prevents double booking the same coach (SRS Rule 4).
+            {isConsult
+              ? 'Conflict protection prevents double booking.'
+              : 'Record a session when the trainee arrives. Deducts 1 credit automatically.'}
           </p>
 
-          <form onSubmit={handleSchedule} className="space-y-4">
+          <form onSubmit={handleSubmit} className="space-y-4">
             <div className="form-section-card space-y-3">
               {isTrainerView && !isConsult && (
                 <p className="text-[11px] font-medium text-[#0550AE]">
@@ -477,48 +524,93 @@ export function PortalPtAndConsultationsView({
               </div>
             </div>
 
-            <div className="form-section-card grid grid-cols-3 gap-2.5">
-              <div>
-                <label htmlFor="pt-date" className="mainline-label">
-                  Date
-                </label>
-                <input
-                  id="pt-date"
-                  type="date"
-                  value={scheduledDate}
-                  onChange={(e) => setScheduledDate(e.target.value)}
-                  className="mainline-input px-2.5 text-[13px] tabular-nums"
-                />
+            {isConsult ? (
+              <div className="form-section-card grid grid-cols-3 gap-2.5">
+                <div>
+                  <label htmlFor="pt-date" className="mainline-label">
+                    Date
+                  </label>
+                  <input
+                    id="pt-date"
+                    type="date"
+                    value={scheduledDate}
+                    onChange={(e) => setScheduledDate(e.target.value)}
+                    className="mainline-input px-2.5 text-[13px] tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="pt-start" className="mainline-label">
+                    Start
+                  </label>
+                  <input
+                    id="pt-start"
+                    type="time"
+                    value={startTime}
+                    onChange={(e) => setStartTime(e.target.value)}
+                    className="mainline-input px-2.5 text-[13px] tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="pt-end" className="mainline-label">
+                    End
+                  </label>
+                  <input
+                    id="pt-end"
+                    type="time"
+                    value={endTime}
+                    onChange={(e) => setEndTime(e.target.value)}
+                    className="w-full h-10 rounded-[10px] border border-black/15 px-2.5 text-[13px] tabular-nums"
+                  />
+                </div>
               </div>
-              <div>
-                <label htmlFor="pt-start" className="mainline-label">
-                  Start
-                </label>
-                <input
-                  id="pt-start"
-                  type="time"
-                  value={startTime}
-                  onChange={(e) => setStartTime(e.target.value)}
-                  className="mainline-input px-2.5 text-[13px] tabular-nums"
-                />
+            ) : (
+              <div className="form-section-card space-y-3">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label htmlFor="pt-date" className="mainline-label">
+                      Session date
+                    </label>
+                    <input
+                      id="pt-date"
+                      type="date"
+                      value={scheduledDate}
+                      onChange={(e) => setScheduledDate(e.target.value)}
+                      className="mainline-input px-2.5 text-[13px] tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="pt-outcome" className="mainline-label">
+                      Outcome
+                    </label>
+                    <select
+                      id="pt-outcome"
+                      value={logStatus}
+                      onChange={(e) => setLogStatus(e.target.value as 'Completed' | 'Missed')}
+                      className="mainline-input text-[13px]"
+                    >
+                      <option value="Completed">Completed</option>
+                      <option value="Missed">No-show (deduct)</option>
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label htmlFor="pt-summary" className="mainline-label">
+                    Session focus
+                  </label>
+                  <input
+                    id="pt-summary"
+                    value={workoutSummary}
+                    onChange={(e) => setWorkoutSummary(e.target.value)}
+                    placeholder="e.g. Lower body strength & mobility"
+                    className="mainline-input text-[13px]"
+                  />
+                </div>
               </div>
-              <div>
-                <label htmlFor="pt-end" className="mainline-label">
-                  End
-                </label>
-                <input
-                  id="pt-end"
-                  type="time"
-                  value={endTime}
-                  onChange={(e) => setEndTime(e.target.value)}
-                  className="w-full h-10 rounded-[10px] border border-black/15 px-2.5 text-[13px] tabular-nums"
-                />
-              </div>
-            </div>
+            )}
 
             <div>
               <label htmlFor="pt-notes" className="block text-[12px] font-medium text-[#24292F] mb-1">
-                {isConsult ? 'Clinical notes & recommendations' : 'Workout plan & session focus'}
+                {isConsult ? 'Consultation notes' : 'Trainer notes (optional)'}
               </label>
               <textarea
                 id="pt-notes"
@@ -527,8 +619,8 @@ export function PortalPtAndConsultationsView({
                 onChange={(e) => setNotes(e.target.value)}
                 placeholder={
                   isConsult
-                    ? 'Macro goals, recovery protocol, follow-up instructions...'
-                    : 'Squat progression, mobility warm-up, target RPE...'
+                    ? 'Recommendations, follow-up plan...'
+                    : 'Weights, RPE, modifications...'
                 }
                 className="w-full rounded-[10px] border border-black/15 px-3 py-2 text-[13px]"
               />
@@ -547,34 +639,36 @@ export function PortalPtAndConsultationsView({
 
             <button
               type="submit"
-              disabled={submitting}
-              className="mainline-btn-primary inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-[12px] text-[14px] font-medium"
+              disabled={submitting || (!isConsult && bookableMembers.length === 0)}
+              className="mainline-btn-primary inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-[12px] text-[14px] font-medium disabled:opacity-60"
             >
-              <Plus className="h-4 w-4" />
+              {isConsult ? <Plus className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}
               {submitting
-                ? 'Checking slot...'
+                ? 'Saving...'
                 : isConsult
                   ? 'Confirm consultation'
-                  : 'Confirm PT session'}
+                  : 'Log session'}
             </button>
           </form>
         </section>
         )}
 
-        {/* Scheduled & Completed Sessions */}
+        {/* Sessions Log */}
         <section className="lg:col-span-7 mainline-surface rounded-[16px] p-5 sm:p-6">
           <div className="flex items-center justify-between mb-4">
             <h2 className="font-display text-[18px] font-semibold tracking-[-0.025em] text-black">
-              {isConsult ? 'Consultation calendar' : 'Session calendar & delivery'}
+              {isConsult ? 'Consultation calendar' : 'Logged PT sessions'}
             </h2>
             <span className="text-[12px] text-[#737373] tabular-nums">
-              {filteredSessions.length} sessions
+              {filteredSessions.length} total
             </span>
           </div>
 
           {filteredSessions.length === 0 ? (
             <p className="text-[13px] text-[#737373] py-6">
-              No sessions scheduled yet. Use the booking form to create the first slot.
+              {isConsult
+                ? 'No consultations booked yet.'
+                : 'No PT sessions logged yet.'}
             </p>
           ) : (
             <div className="divide-y divide-black/[0.06]">

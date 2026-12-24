@@ -36,6 +36,7 @@ interface ParqFormPanelProps {
   member: MemberRecord;
   role: UserRole;
   actorName: string;
+  canEdit?: boolean;
   canReviewParq: boolean;
   records: AssessmentRecord[];
   parqResponses: ParqResponseRecord[];
@@ -99,6 +100,7 @@ export default function ParqFormPanel({
   member,
   role,
   actorName,
+  canEdit = true,
   canReviewParq,
   records,
   parqResponses,
@@ -218,18 +220,21 @@ export default function ParqFormPanel({
 
   return (
     <div className="space-y-6">
-      <div className="rounded-xl border border-[#E5E5E5] bg-white p-5 sm:p-6">
-        <div className="flex flex-col gap-3 border-b border-[#E5E5E5] pb-4 sm:flex-row sm:items-start sm:justify-between">
+      <div className="rounded-[18px] border border-black/[0.08] bg-white p-5 sm:p-6">
+        <div className="flex flex-col gap-3 border-b border-black/[0.06] pb-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <p className="text-xs font-medium uppercase tracking-wider text-[#737373]">
-              Form 1 · All Gym Members · Collaborative (Trainee + Trainer)
-            </p>
-            <h3 className="mt-1 text-lg font-semibold text-black">
-              PAR-Q and You (Physical Activity Readiness Questionnaire)
+            <h3 className="text-[17px] font-semibold text-black flex items-center gap-2">
+              PAR-Q Screening
+              {!canEdit && (
+                <span className="inline-flex items-center gap-1 text-[12px] font-normal text-[#737373]">
+                  <Lock className="h-3.5 w-3.5" /> Read-only
+                </span>
+              )}
             </h3>
-            <p className="mt-1 text-sm text-[#737373]">
-              Seven standardized health screening questions for adults aged 15–69. Submitting any
-              YES response automatically flags this profile for medical clearance.
+            <p className="mt-0.5 text-[12px] text-[#737373]">
+              {canEdit
+                ? 'Filled by trainer on behalf of the trainee.'
+                : 'Completed by your trainer during onboarding.'}
             </p>
           </div>
           <div className="text-left sm:text-right">
@@ -239,13 +244,15 @@ export default function ParqFormPanel({
             <input
               id="parq-date"
               type="date"
+              disabled={!canEdit}
               value={assessmentDate}
               onChange={(e) => setAssessmentDate(e.target.value)}
-              className="mt-1 rounded-lg border border-[#D4D4D4] px-3 py-1.5 text-sm text-black focus:border-[#2667FF] focus:outline-none"
+              className="mt-1 rounded-lg border border-[#D4D4D4] px-3 py-1.5 text-sm text-black focus:border-[#2667FF] focus:outline-none disabled:bg-[#FAFAFA]"
             />
           </div>
         </div>
 
+        <fieldset disabled={!canEdit} className="min-w-0 border-0 p-0 m-0 disabled:opacity-80">
         {/* Section A */}
         <div className="mt-5">
           <h4 className="text-sm font-semibold text-black">
@@ -439,28 +446,37 @@ export default function ParqFormPanel({
             </p>
           )}
 
-          <div className="mt-5 flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => handleSave(false)}
-              className="inline-flex items-center gap-2 rounded-lg border border-[#D4D4D4] bg-white px-4 py-2 text-sm font-medium text-black transition hover:bg-[#FAFAFA] disabled:opacity-50"
-            >
-              <Save className="h-4 w-4" />
-              Save Draft
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => handleSave(true)}
-              className="inline-flex items-center gap-2 rounded-lg bg-[#2667FF] px-4 py-2 text-sm font-medium text-white transition hover:bg-[#0550AE] disabled:opacity-50"
-            >
-              <FileCheck2 className="h-4 w-4" />
-              Submit PAR-Q (New Version)
-            </button>
-          </div>
-          <p className="mt-3 text-xs text-[#737373]">{CLINICAL_DISCLAIMER}</p>
+          {canEdit && (
+            <div className="mt-5 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => handleSave(false)}
+                className="mainline-btn-outline inline-flex h-10 items-center gap-2 rounded-[10px] px-4 text-[13px] font-medium disabled:opacity-50"
+              >
+                <Save className="h-4 w-4" />
+                Save draft
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => handleSave(true)}
+                className="mainline-btn-primary inline-flex h-10 items-center gap-2 rounded-[10px] px-4 text-[13px] font-medium disabled:opacity-50"
+              >
+                <FileCheck2 className="h-4 w-4" />
+                Submit PAR-Q
+              </button>
+            </div>
+          )}
+          {!canEdit && (
+            <p className="mt-4 text-[12px] text-[#737373] flex items-center gap-1.5">
+              <Lock className="h-3.5 w-3.5" />
+              Read-only view. Only trainers or managers can edit and submit PAR-Q.
+            </p>
+          )}
+          <p className="mt-3 text-[11px] text-[#737373]">{CLINICAL_DISCLAIMER}</p>
         </div>
+        </fieldset>
       </div>
 
       {/* Immutable Submitted Record & Trainer Manual Review */}

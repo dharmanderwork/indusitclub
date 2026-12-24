@@ -21,6 +21,7 @@ import type {
   LeadRecord,
   MemberRecord,
   PortalSection,
+  PtPurchaseRecord,
   PtSessionRecord,
   TenantRecord,
   UserRole,
@@ -29,6 +30,7 @@ import {
   evaluateCheckInEligibility,
   evaluateCrossBranchCheckIn,
   formatInr,
+  isPtMember,
   resolveMemberByQrOrQuery,
   toIstDateKey,
 } from '@/lib/gym-rules';
@@ -43,9 +45,11 @@ interface OverviewProps {
   allMembers: MemberRecord[];
   invoices: InvoiceRecord[];
   attendance: AttendanceRecordItem[];
+  ptPurchases?: PtPurchaseRecord[];
   ptSessions: PtSessionRecord[];
   assessments?: AssessmentRecord[];
   leads?: LeadRecord[];
+  consultationsEnabled?: boolean;
   onNavigate: (section: PortalSection) => void;
   onOpenMemberAssessment?: (memberId: number) => void;
 }
@@ -59,13 +63,17 @@ export function PortalOverviewView({
   allMembers,
   invoices,
   attendance,
+  ptPurchases = [],
   ptSessions,
   assessments = [],
   leads = [],
+  consultationsEnabled = true,
   onNavigate,
   onOpenMemberAssessment,
 }: OverviewProps) {
   const activeMembers = members.filter((m) => m.status === 'Active');
+  const ptMembersCount = members.filter((m) => isPtMember(m.id, ptPurchases)).length;
+  const regularMembersCount = Math.max(0, members.length - ptMembersCount);
   const attentionMembers = members.filter(
     (m) => m.status === 'Expired' || m.status === 'Frozen',
   );
@@ -151,7 +159,7 @@ export function PortalOverviewView({
               onClick={() => onNavigate('pt')}
               className="mainline-btn-outline inline-flex h-10 items-center gap-2 rounded-[12px] px-4 text-[14px] font-medium whitespace-nowrap"
             >
-              PT schedule
+              PT log
             </button>
           </div>
         </div>
@@ -162,7 +170,9 @@ export function PortalOverviewView({
             <p className="font-display mt-2 text-[26px] font-semibold text-black tabular-nums">
               {activeMembers.length}
             </p>
-            <p className="mt-1 text-[12px] text-[#24292F]">Active on coaching roster</p>
+            <p className="mt-1 text-[12px] text-[#24292F] tabular-nums">
+              {ptMembersCount} PT · {regularMembersCount} regular
+            </p>
           </div>
           <div className="mainline-surface rounded-[16px] p-4 sm:p-5">
             <p className="text-[12px] font-medium text-[#737373]">Checked in now</p>
@@ -172,11 +182,13 @@ export function PortalOverviewView({
             <p className="mt-1 text-[12px] text-[#24292F]">{checkInsToday} visits today</p>
           </div>
           <div className="mainline-surface rounded-[16px] p-4 sm:p-5">
-            <p className="text-[12px] font-medium text-[#737373]">Upcoming PT</p>
+            <p className="text-[12px] font-medium text-[#737373]">PT completed</p>
             <p className="font-display mt-2 text-[26px] font-semibold text-black tabular-nums">
-              {ptQueue.length}
+              {completedPt.length}
             </p>
-            <p className="mt-1 text-[12px] text-[#16A34A]">{completedPt.length} completed</p>
+            <p className="mt-1 text-[12px] text-[#16A34A] tabular-nums">
+              {ptQueue.length > 0 ? `${ptQueue.length} open` : 'Walk-in logging active'}
+            </p>
           </div>
           <div className="mainline-surface rounded-[16px] p-4 sm:p-5">
             <p className="text-[12px] font-medium text-[#737373]">PAR-Q / reviews</p>
@@ -191,31 +203,44 @@ export function PortalOverviewView({
           <section className="lg:col-span-6 mainline-surface rounded-[16px] p-5 sm:p-6">
             <div className="flex items-center justify-between mb-3">
               <h2 className="font-display text-[18px] font-semibold text-black">
-                Upcoming PT sessions
+                Recent PT sessions
               </h2>
               <button
                 type="button"
                 onClick={() => onNavigate('pt')}
                 className="text-[13px] font-medium text-[#0550AE] hover:underline"
               >
-                Manage sessions
+                Log session
               </button>
             </div>
-            {ptQueue.length === 0 ? (
-              <p className="text-[13px] text-[#737373] py-4">No PT sessions scheduled yet.</p>
+            {ptSessions.filter((s) => s.sessionType === 'PT').length === 0 ? (
+              <p className="text-[13px] text-[#737373] py-4">No PT sessions logged yet.</p>
             ) : (
               <div className="divide-y divide-black/[0.06]">
-                {ptQueue.slice(0, 6).map((s) => (
-                  <div key={s.id} className="py-3 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="text-[14px] font-medium text-black truncate">{s.memberName}</p>
-                      <p className="text-[12px] text-[#737373] tabular-nums">
-                        {s.scheduledDate} · {s.startTime}–{s.endTime} · {s.trainerName}
-                      </p>
+                {ptSessions
+                  .filter((s) => s.sessionType === 'PT')
+                  .slice(0, 6)
+                  .map((s) => (
+                    <div key={s.id} className="py-3 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-[14px] font-medium text-black truncate">{s.memberName}</p>
+                        <p className="text-[12px] text-[#737373] tabular-nums">
+                          {s.scheduledDate} · {s.workoutSummary || 'PT'} · {s.trainerName}
+                        </p>
+                      </div>
+                      <span
+                        className={`text-[12px] font-medium shrink-0 ${
+                          s.status === 'Completed'
+                            ? 'text-[#16A34A]'
+                            : s.status === 'Missed'
+                              ? 'text-[#DC2626]'
+                              : 'text-[#2667FF]'
+                        }`}
+                      >
+                        {s.status}
+                      </span>
                     </div>
-                    <span className="text-[12px] font-medium text-[#2667FF] shrink-0">Scheduled</span>
-                  </div>
-                ))}
+                  ))}
               </div>
             )}
           </section>
@@ -294,13 +319,15 @@ export function PortalOverviewView({
             </h1>
           </div>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => onNavigate('consultations')}
-              className="mainline-btn-primary inline-flex h-10 items-center gap-2 rounded-[12px] px-4 text-[14px] font-medium whitespace-nowrap"
-            >
-              Manage bookings
-            </button>
+            {consultationsEnabled && (
+              <button
+                type="button"
+                onClick={() => onNavigate('consultations')}
+                className="mainline-btn-primary inline-flex h-10 items-center gap-2 rounded-[12px] px-4 text-[14px] font-medium whitespace-nowrap"
+              >
+                Manage bookings
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onNavigate('assessments')}
@@ -584,7 +611,7 @@ export function PortalOverviewView({
             {activeMembers.length}
           </p>
           <p className="mt-1 text-[12px] text-[#24292F] tabular-nums">
-            {members.length} total · {attentionMembers.length} frozen/expired
+            {ptMembersCount} PT · {regularMembersCount} regular
           </p>
         </div>
 
@@ -614,7 +641,9 @@ export function PortalOverviewView({
             {formatInr(totalDue)}
           </p>
           <p className="mt-1 text-[12px] text-[#D97706] tabular-nums">
-            {upcomingSessions.length} PT/care sessions scheduled
+            {consultationsEnabled
+              ? `${upcomingSessions.length} PT/care sessions logged`
+              : `${ptSessions.filter((s) => s.status === 'Completed').length} PT sessions completed`}
           </p>
         </div>
       </div>

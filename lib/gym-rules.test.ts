@@ -7,9 +7,11 @@ import {
   canApprovePendingMember,
   canAssignTargetRole,
   canCancelWithNotice,
+  canFillAssessmentForm,
   canPerformAction,
   canResetMemberPassword,
   canSchedulePtSessionForPair,
+  computeAgeFromDob,
   computeLiveTrainerStats,
   computeWorkoutDurationMinutes,
   deductPtSession,
@@ -19,18 +21,23 @@ import {
   formatDurationMinutes,
   formatInr,
   formatInvoiceNumber,
+  getMemberTypeLabel,
   getSameDayVisitingBranchId,
   groupAttendanceByIstDate,
   hasBookingConflict,
   isBranchOwnershipAllowed,
+  isConsultationModuleEnabled,
   isLeadConverted,
+  isPtMember,
   isSectionAllowedForRole,
   isWebsiteSignupMember,
+  resolveBodyStatsDisplay,
   resolveMemberByQrOrQuery,
   resolveMemberRegistrationStatus,
   resolveStaffOnboardingDecision,
   ROLE_META,
   scopeRecordsByTenantAndBranch,
+  toggleTenantModuleJson,
   toIstDateKey,
 } from './gym-rules';
 
@@ -444,7 +451,8 @@ test('pending approval workflow, strict no-money roles, and check-in guard enfor
   assert.equal(ROLE_META.member.mobilePrimaryTabs.includes('billing'), false);
   assert.equal(ROLE_META.member.canViewRevenue, false);
   assert.equal(canPerformAction('member', 'schedule_pt_session'), false);
-  assert.equal(canPerformAction('member', 'submit_assessment'), true);
+  assert.equal(canPerformAction('member', 'submit_assessment'), false);
+  assert.equal(canPerformAction('member', 'save_assessment_draft'), false);
 
   // Trainer, consultant, and front desk must NEVER see aggregate gym/branch revenue totals
   for (const r of ['front_desk', 'trainer', 'consultant', 'member'] as const) {
@@ -608,4 +616,102 @@ test('workout duration calendar, live trainer stats, PT trainer assignment, pass
   assert.equal(isLeadConverted({ status: 'converted' }), true);
   assert.equal(isLeadConverted({ status: 'New' }), false);
 });
+
+test('consultation module toggle, PT member tracking, assessment edit RBAC, walk-in PT log, age, and body stats', () => {
+  // Consultation module toggle (Super Admin only)
+  assert.equal(isConsultationModuleEnabled('{"qrAttendance":true}'), true);
+  assert.equal(isConsultationModuleEnabled('{"consultations":false}'), false);
+  assert.equal(isConsultationModuleEnabled('{"consultations":true}'), true);
+  const disabledJson = toggleTenantModuleJson('{"qrAttendance":true,"consultations":true}', 'consultations', false);
+  assert.equal(isConsultationModuleEnabled(disabledJson), false);
+  assert.equal(canPerformAction('super_admin', 'toggle_tenant_module'), true);
+  assert.equal(canPerformAction('gym_owner', 'toggle_tenant_module'), false);
+  assert.equal(canPerformAction('branch_manager', 'toggle_tenant_module'), false);
+
+  // PT member vs Regular classification
+  const purchases = [
+    { memberId: 1, status: 'Active', remainingSessions: 8 },
+    { memberId: 2, status: 'Expired', remainingSessions: 0 },
+    { memberId: 3, status: 'Cancelled', remainingSessions: 5 },
+  ];
+  assert.equal(isPtMember(1, purchases), true);
+  assert.equal(getMemberTypeLabel(1, purchases), 'PT Member');
+  assert.equal(isPtMember(2, purchases), false);
+  assert.equal(getMemberTypeLabel(2, purchases), 'Regular');
+  assert.equal(isPtMember(3, purchases), false);
+  assert.equal(isPtMember(99, purchases), false);
+
+  // PT portal walk-in log action allowlist
+  assert.equal(canPerformAction('trainer', 'log_pt_session'), true);
+  assert.equal(canPerformAction('trainer', 'schedule_pt_session'), false);
+  assert.equal(canPerformAction('front_desk', 'assign_pt_package'), true);
+  assert.equal(canPerformAction('trainer', 'assign_pt_package'), false);
+
+  // Assessment fill RBAC: member read-only; PT forms assigned trainer only; PAR-Q & Fitness any trainer
+  const memberA = { id: 10, assignedTrainerId: 1 };
+  const memberPurchases = [{ memberId: 10, trainerId: 1, status: 'Active' }];
+  assert.equal(
+    canFillAssessmentForm({ actorRole: 'member', actorTrainerId: null, assessmentType: 'PARQ', member: memberA, memberPurchases }).ok,
+    false,
+  );
+  assert.equal(
+    canFillAssessmentForm({ actorRole: 'member', actorTrainerId: null, assessmentType: 'LIFESTYLE_HEALTH', member: memberA, memberPurchases }).ok,
+    false,
+  );
+  // Assigned trainer can fill PT form, PAR-Q, and Fitness Test
+  assert.equal(
+    canFillAssessmentForm({ actorRole: 'trainer', actorTrainerId: 1, assessmentType: 'LIFESTYLE_HEALTH', member: memberA, memberPurchases }).ok,
+    true,
+  );
+  assert.equal(
+    canFillAssessmentForm({ actorRole: 'trainer', actorTrainerId: 1, assessmentType: 'MUSCULOSKELETAL', member: memberA, memberPurchases }).ok,
+    true,
+  );
+  // Unassigned trainer CANNOT fill PT forms, but CAN fill PAR-Q & Fitness Test (A-M)
+  assert.equal(
+    canFillAssessmentForm({ actorRole: 'trainer', actorTrainerId: 2, assessmentType: 'LIFESTYLE_HEALTH', member: memberA, memberPurchases }).ok,
+    false,
+  );
+  assert.equal(
+    canFillAssessmentForm({ actorRole: 'trainer', actorTrainerId: 2, assessmentType: 'EXERCISE_ATTITUDE', member: memberA, memberPurchases }).ok,
+    false,
+  );
+  assert.equal(
+    canFillAssessmentForm({ actorRole: 'trainer', actorTrainerId: 2, assessmentType: 'PARQ', member: memberA, memberPurchases }).ok,
+    true,
+  );
+  assert.equal(
+    canFillAssessmentForm({ actorRole: 'trainer', actorTrainerId: 2, assessmentType: 'FITNESS_TEST', member: memberA, memberPurchases }).ok,
+    true,
+  );
+  // Manager/Admin can fill all forms; Front Desk cannot
+  assert.equal(
+    canFillAssessmentForm({ actorRole: 'branch_manager', actorTrainerId: null, assessmentType: 'MUSCULOSKELETAL', member: memberA, memberPurchases }).ok,
+    true,
+  );
+  assert.equal(
+    canFillAssessmentForm({ actorRole: 'front_desk', actorTrainerId: null, assessmentType: 'PARQ', member: memberA, memberPurchases }).ok,
+    false,
+  );
+
+  // Age from DOB
+  assert.equal(computeAgeFromDob('1996-12-25', '2026-12-24T00:00:00Z'), 29);
+  assert.equal(computeAgeFromDob('1996-12-24', '2026-12-24T00:00:00Z'), 30);
+  assert.equal(computeAgeFromDob('', '2026-12-24T00:00:00Z'), null);
+
+  // Body stats display (no fake defaults)
+  assert.equal(
+    resolveBodyStatsDisplay({ memberWeightKg: 0, memberBodyFatPct: 0, latestSnapshot: null }).hasStats,
+    false,
+  );
+  assert.equal(
+    resolveBodyStatsDisplay({ memberWeightKg: 0, memberBodyFatPct: 0, latestSnapshot: null }).label,
+    'Not recorded',
+  );
+  assert.equal(
+    resolveBodyStatsDisplay({ memberWeightKg: 74, memberBodyFatPct: 16, latestSnapshot: { weightKg: 72.5, bodyFatPct: 15 } }).label,
+    '72.5kg · 15%',
+  );
+});
+
 

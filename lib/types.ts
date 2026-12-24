@@ -362,6 +362,8 @@ export interface StaffUserRecord {
   name: string;
   email: string;
   phone: string;
+  gender?: string;
+  dob?: string;
   role: UserRole;
   createdAt: string;
 }

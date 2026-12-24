@@ -27,6 +27,8 @@ interface PtQuestionnairesPanelProps {
   isPtClient: boolean;
   role: UserRole;
   actorName: string;
+  canEdit?: boolean;
+  lockReason?: string;
   canReview: boolean;
   records: AssessmentRecord[];
   busy: boolean;
@@ -49,6 +51,8 @@ export default function PtQuestionnairesPanel({
   isPtClient,
   role,
   actorName,
+  canEdit = true,
+  lockReason,
   canReview,
   records,
   busy,
@@ -347,25 +351,33 @@ export default function PtQuestionnairesPanel({
       </div>
 
       {/* Active Questionnaire Content */}
-      <div className="rounded-xl border border-[#E5E5E5] bg-white p-5 sm:p-6">
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E5E5E5] pb-4">
+      <div className="rounded-[18px] border border-black/[0.08] bg-white p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black/[0.06] pb-4">
           <div>
-            <p className="text-xs font-medium uppercase tracking-wider text-[#737373]">
-              PT Clients Only · Trainee + Trainer Collaborative Form
-            </p>
-            <h3 className="mt-1 text-lg font-semibold text-black">
-              {subTab === 'LIFESTYLE_HEALTH' && 'Lifestyle and Health-History Questionnaire'}
-              {subTab === 'EXERCISE_ATTITUDE' && 'Exercise History and Attitude Questionnaire'}
-              {subTab === 'MUSCULOSKELETAL' && 'Musculoskeletal Health Questionnaire (FrameWork)'}
+            <h3 className="text-[17px] font-semibold text-black flex items-center gap-2">
+              {subTab === 'LIFESTYLE_HEALTH' && 'Lifestyle & Health'}
+              {subTab === 'EXERCISE_ATTITUDE' && 'Exercise History'}
+              {subTab === 'MUSCULOSKELETAL' && 'Musculoskeletal'}
+              {!canEdit && (
+                <span className="inline-flex items-center gap-1 text-[12px] font-normal text-[#737373]">
+                  <Lock className="h-3.5 w-3.5" /> Read-only
+                </span>
+              )}
             </h3>
+            {!canEdit && (
+              <p className="mt-0.5 text-[12px] text-[#737373]">
+                {lockReason ?? 'Assigned PT trainer only.'}
+              </p>
+            )}
           </div>
           {activeRec && (
-            <span className="font-mono text-xs text-[#737373]">
-              Latest: v{activeRec.version} · {activeRec.status}
+            <span className="font-mono text-[12px] text-[#737373]">
+              v{activeRec.version} · {activeRec.status}
             </span>
           )}
         </div>
 
+        <fieldset disabled={!canEdit} className="min-w-0 border-0 p-0 m-0 disabled:opacity-80">
         {/* Form 2: Lifestyle & Health History */}
         {subTab === 'LIFESTYLE_HEALTH' && (
           <div className="mt-5 space-y-6">
@@ -1084,53 +1096,57 @@ export default function PtQuestionnairesPanel({
           </div>
         )}
 
-        {/* Signature & Trainee Submit */}
-        <div className="mt-6 border-t border-[#E5E5E5] pt-5">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div>
-              <label htmlFor="ptq-sig" className="block text-xs font-medium text-[#262626]">
-                Client signature (full name)
+        </fieldset>
+
+        {/* Signature & Submit */}
+        {canEdit && (
+          <div className="mt-6 border-t border-black/[0.06] pt-5">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label htmlFor="ptq-sig" className="block text-[12px] font-medium text-[#24292F]">
+                  Trainee / trainer confirmation name
+                </label>
+                <input
+                  id="ptq-sig"
+                  type="text"
+                  value={clientSignature}
+                  onChange={(e) => setClientSignature(e.target.value)}
+                  className="mt-1 mainline-input"
+                />
+              </div>
+              <label className="flex items-center gap-2 pt-4 text-[12px] text-[#24292F]">
+                <input
+                  type="checkbox"
+                  checked={consentAccepted}
+                  onChange={(e) => setConsentAccepted(e.target.checked)}
+                  className="h-4 w-4 accent-[#2667FF]"
+                />
+                Confirmed accurate on behalf of trainee.
               </label>
-              <input
-                id="ptq-sig"
-                type="text"
-                value={clientSignature}
-                onChange={(e) => setClientSignature(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#D4D4D4] px-3 py-2 text-sm text-black"
-              />
             </div>
-            <label className="flex items-center gap-2 pt-4 text-xs text-[#262626]">
-              <input
-                type="checkbox"
-                checked={consentAccepted}
-                onChange={(e) => setConsentAccepted(e.target.checked)}
-                className="h-4 w-4 accent-[#2667FF]"
-              />
-              I confirm these responses are accurate to the best of my knowledge.
-            </label>
+            {errorMsg && <p className="mt-3 text-[13px] font-medium text-[#DC2626]">{errorMsg}</p>}
+            <div className="mt-4 flex flex-wrap gap-3">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => handleSubmitForm(false)}
+                className="mainline-btn-outline inline-flex h-10 items-center gap-2 rounded-[10px] px-4 text-[13px] font-medium disabled:opacity-50"
+              >
+                <Save className="h-4 w-4" />
+                Save draft
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => handleSubmitForm(true)}
+                className="mainline-btn-primary inline-flex h-10 items-center gap-2 rounded-[10px] px-4 text-[13px] font-medium disabled:opacity-50"
+              >
+                <Send className="h-4 w-4" />
+                Submit form
+              </button>
+            </div>
           </div>
-          {errorMsg && <p className="mt-3 text-sm font-medium text-red-600">{errorMsg}</p>}
-          <div className="mt-4 flex flex-wrap gap-3">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => handleSubmitForm(false)}
-              className="inline-flex items-center gap-2 rounded-lg border border-[#D4D4D4] bg-white px-4 py-2 text-sm font-medium text-black hover:bg-[#FAFAFA] disabled:opacity-50"
-            >
-              <Save className="h-4 w-4" />
-              Save Draft
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => handleSubmitForm(true)}
-              className="inline-flex items-center gap-2 rounded-lg bg-[#2667FF] px-4 py-2 text-sm font-medium text-white hover:bg-[#0550AE] disabled:opacity-50"
-            >
-              <Send className="h-4 w-4" />
-              Submit Questionnaire
-            </button>
-          </div>
-        </div>
+        )}
       </div>
 
       {/* Trainer Observations & Referral Panel (Separate from trainee answers) */}

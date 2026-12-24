@@ -561,12 +561,15 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
     'register_member',
     'approve_member',
     'update_member',
+    'update_body_stats',
     'reset_member_password',
     'freeze_or_renew_member',
     'check_in',
     'check_out',
     'record_payment',
+    'assign_pt_package',
     'schedule_pt_session',
+    'log_pt_session',
     'update_pt_status',
     'create_branch',
     'delete_branch',
@@ -579,6 +582,7 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
     'set_trainer_active',
     'create_tenant',
     'toggle_tenant_status',
+    'toggle_tenant_module',
     'save_assessment_draft',
     'submit_assessment',
     'review_parq_assessment',
@@ -589,12 +593,15 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
     'register_member',
     'approve_member',
     'update_member',
+    'update_body_stats',
     'reset_member_password',
     'freeze_or_renew_member',
     'check_in',
     'check_out',
     'record_payment',
+    'assign_pt_package',
     'schedule_pt_session',
+    'log_pt_session',
     'update_pt_status',
     'create_branch',
     'delete_branch',
@@ -615,12 +622,15 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
     'register_member',
     'approve_member',
     'update_member',
+    'update_body_stats',
     'reset_member_password',
     'freeze_or_renew_member',
     'check_in',
     'check_out',
     'record_payment',
+    'assign_pt_package',
     'schedule_pt_session',
+    'log_pt_session',
     'update_pt_status',
     'onboard_trainer',
     'set_trainer_active',
@@ -639,14 +649,17 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
     'check_in',
     'check_out',
     'record_payment',
+    'assign_pt_package',
     'schedule_pt_session',
+    'log_pt_session',
     'update_pt_status',
     'onboard_trainer',
   ]),
   trainer: new Set([
     'check_in',
     'check_out',
-    'schedule_pt_session',
+    'update_body_stats',
+    'log_pt_session',
     'update_pt_status',
     'save_assessment_draft',
     'submit_assessment',
@@ -664,10 +677,7 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
     'review_parq_assessment',
     'save_trainer_observation',
   ]),
-  member: new Set([
-    'save_assessment_draft',
-    'submit_assessment',
-  ]),
+  member: new Set([]),
 };
 
 export function canPerformAction(role: UserRole, action: string): boolean {
@@ -1065,3 +1075,195 @@ export function canResetMemberPassword(params: {
 export function isLeadConverted(lead: { status?: string | null }): boolean {
   return (lead.status ?? '').trim().toLowerCase() === 'converted';
 }
+
+export function isTenantModuleEnabled(
+  modulesJson: string | null | undefined,
+  moduleKey: string,
+  defaultValue = true,
+): boolean {
+  if (!modulesJson) return defaultValue;
+  try {
+    const parsed = JSON.parse(modulesJson) as Record<string, unknown>;
+    if (typeof parsed[moduleKey] === 'boolean') {
+      return parsed[moduleKey] as boolean;
+    }
+    return defaultValue;
+  } catch {
+    return defaultValue;
+  }
+}
+
+export function isConsultationModuleEnabled(modulesJson: string | null | undefined): boolean {
+  return isTenantModuleEnabled(modulesJson, 'consultations', true);
+}
+
+export function toggleTenantModuleJson(
+  modulesJson: string | null | undefined,
+  moduleKey: string,
+  enabled: boolean,
+): string {
+  let base: Record<string, unknown> = {};
+  if (modulesJson) {
+    try {
+      const parsed = JSON.parse(modulesJson);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        base = { ...(parsed as Record<string, unknown>) };
+      }
+    } catch {
+      base = {};
+    }
+  }
+  base[moduleKey] = enabled;
+  return JSON.stringify(base);
+}
+
+export function isPtMember(
+  memberId: number,
+  ptPurchases: Array<{ memberId: number; status: string; remainingSessions?: number }>,
+): boolean {
+  return ptPurchases.some(
+    (p) =>
+      p.memberId === memberId &&
+      p.status !== 'Cancelled' &&
+      p.status !== 'Expired' &&
+      (p.remainingSessions === undefined || p.remainingSessions > 0 || p.status === 'Active'),
+  );
+}
+
+export function getMemberTypeLabel(
+  memberId: number,
+  ptPurchases: Array<{ memberId: number; status: string; remainingSessions?: number }>,
+): 'PT Member' | 'Regular' {
+  return isPtMember(memberId, ptPurchases) ? 'PT Member' : 'Regular';
+}
+
+export function isPtQuestionnaireType(assessmentType: string): boolean {
+  return (
+    assessmentType === 'LIFESTYLE_HEALTH' ||
+    assessmentType === 'EXERCISE_ATTITUDE' ||
+    assessmentType === 'MUSCULOSKELETAL'
+  );
+}
+
+export function isMemberAssignedToTrainer(
+  member: { id: number; assignedTrainerId: number | null },
+  trainerId: number | null,
+  memberPurchases: Array<{ memberId: number; trainerId: number; status: string }>,
+): boolean {
+  if (!trainerId) return false;
+  if (member.assignedTrainerId === trainerId) return true;
+  return memberPurchases.some(
+    (p) =>
+      p.memberId === member.id &&
+      p.trainerId === trainerId &&
+      p.status !== 'Cancelled' &&
+      p.status !== 'Expired',
+  );
+}
+
+export function canFillAssessmentForm(params: {
+  actorRole: UserRole;
+  actorTrainerId: number | null;
+  assessmentType: string;
+  member: { id: number; assignedTrainerId: number | null };
+  memberPurchases: Array<{ memberId: number; trainerId: number; status: string }>;
+}): { ok: boolean; error?: string } {
+  const { actorRole, actorTrainerId, assessmentType, member, memberPurchases } = params;
+
+  if (actorRole === 'member') {
+    return {
+      ok: false,
+      error: 'Read-only: Trainees can view assessments only. Your trainer fills these forms on your behalf.',
+    };
+  }
+  if (actorRole === 'front_desk') {
+    return {
+      ok: false,
+      error: 'Forbidden: Front desk cannot fill clinical or fitness assessments.',
+    };
+  }
+  if (actorRole === 'super_admin' || actorRole === 'gym_owner' || actorRole === 'branch_manager') {
+    return { ok: true };
+  }
+
+  // PT intake questionnaires: strictly assigned PT trainer only
+  if (isPtQuestionnaireType(assessmentType)) {
+    if (actorRole !== 'trainer') {
+      return {
+        ok: false,
+        error: 'Only the assigned PT trainer can fill PT intake forms.',
+      };
+    }
+    if (!isMemberAssignedToTrainer(member, actorTrainerId, memberPurchases)) {
+      return {
+        ok: false,
+        error: 'Only the assigned PT trainer for this trainee can fill PT forms.',
+      };
+    }
+    return { ok: true };
+  }
+
+  // PAR-Q: any trainer or consultant
+  if (assessmentType === 'PARQ') {
+    if (actorRole === 'trainer' || actorRole === 'consultant') {
+      return { ok: true };
+    }
+    return { ok: false, error: 'Forbidden: Cannot fill PAR-Q.' };
+  }
+
+  // Fitness Test (A-M): any trainer
+  if (assessmentType === 'FITNESS_TEST') {
+    if (actorRole === 'trainer') {
+      return { ok: true };
+    }
+    return { ok: false, error: 'Only trainers or managers can fill fitness assessments.' };
+  }
+
+  return { ok: false, error: 'Forbidden: Cannot fill this assessment.' };
+}
+
+export function computeAgeFromDob(
+  dob: string | null | undefined,
+  refDateIso?: string,
+): number | null {
+  if (!dob || !/^\d{4}-\d{2}-\d{2}$/.test(dob.trim())) return null;
+  const [y, m, d] = dob.trim().split('-').map(Number);
+  const birth = new Date(Date.UTC(y, m - 1, d));
+  if (Number.isNaN(birth.getTime())) return null;
+  const ref = refDateIso ? new Date(refDateIso) : new Date();
+  if (Number.isNaN(ref.getTime())) return null;
+  let age = ref.getUTCFullYear() - birth.getUTCFullYear();
+  const monthDiff = ref.getUTCMonth() - birth.getUTCMonth();
+  if (monthDiff < 0 || (monthDiff === 0 && ref.getUTCDate() < birth.getUTCDate())) {
+    age -= 1;
+  }
+  return age >= 0 && age <= 120 ? age : null;
+}
+
+export function resolveBodyStatsDisplay(params: {
+  memberWeightKg: number | null | undefined;
+  memberBodyFatPct: number | null | undefined;
+  latestSnapshot?: { weightKg: number | null; bodyFatPct: number | null } | null;
+}): {
+  hasStats: boolean;
+  weightKg: number | null;
+  bodyFatPct: number | null;
+  label: string;
+} {
+  const snapWeight = params.latestSnapshot?.weightKg ?? null;
+  const snapBf = params.latestSnapshot?.bodyFatPct ?? null;
+  const rawWeight = params.memberWeightKg && params.memberWeightKg > 0 ? params.memberWeightKg : null;
+  const rawBf = params.memberBodyFatPct && params.memberBodyFatPct > 0 ? params.memberBodyFatPct : null;
+
+  const weightKg = snapWeight && snapWeight > 0 ? snapWeight : rawWeight;
+  const bodyFatPct = snapBf && snapBf > 0 ? snapBf : rawBf;
+
+  if (!weightKg && !bodyFatPct) {
+    return { hasStats: false, weightKg: null, bodyFatPct: null, label: 'Not recorded' };
+  }
+  const parts: string[] = [];
+  if (weightKg) parts.push(`${weightKg}kg`);
+  if (bodyFatPct) parts.push(`${bodyFatPct}%`);
+  return { hasStats: true, weightKg, bodyFatPct, label: parts.join(' · ') };
+}
+
