@@ -11,6 +11,7 @@ import type {
   TrainerRecord,
 } from '@/lib/types';
 import { formatInr, hasBookingConflict, toIstDateKey } from '@/lib/gym-rules';
+import { PtSessionCalendar } from './PtSessionCalendar';
 
 interface PtConsultProps {
   modeView: 'pt' | 'consultations';
@@ -154,9 +155,11 @@ export function PortalPtAndConsultationsView({
   }, [isTrainerView, isConsult, coachProfile, staffList]);
 
   const defaultBranchId =
-    isMemberView && visitingBranch
-      ? visitingBranch.id
-      : homeBranch?.id ?? branches[0]?.id ?? 1;
+    isTrainerView && !isConsult && coachProfile
+      ? coachProfile.branchId
+      : isMemberView && visitingBranch
+        ? visitingBranch.id
+        : homeBranch?.id ?? branches[0]?.id ?? 1;
   const defaultMemberId = isMemberView && currentMember ? currentMember.id : bookableMembers[0]?.id ?? 0;
   const defaultTrainerId = effectiveTrainerList[0]?.id ?? coachProfile?.id ?? staffList[0]?.id ?? 1;
   const todayIst = toIstDateKey(new Date().toISOString()) || '2026-12-14';
@@ -168,7 +171,6 @@ export function PortalPtAndConsultationsView({
   const [scheduledDate, setScheduledDate] = useState(todayIst);
   const [startTime, setStartTime] = useState('10:00');
   const [endTime, setEndTime] = useState('11:00');
-  const [logStatus, setLogStatus] = useState<'Completed' | 'Missed'>('Completed');
   const [workoutSummary, setWorkoutSummary] = useState('');
   const [notes, setNotes] = useState('');
   const [bookingError, setBookingError] = useState('');
@@ -182,9 +184,11 @@ export function PortalPtAndConsultationsView({
         ? pickedMemberId
         : defaultMemberId;
   const effectiveBranchId =
-    pickedBranchId && bookingBranches.some((b) => b.id === pickedBranchId)
-      ? pickedBranchId
-      : defaultBranchId;
+    isTrainerView && !isConsult && coachProfile
+      ? coachProfile.branchId
+      : pickedBranchId && bookingBranches.some((b) => b.id === pickedBranchId)
+        ? pickedBranchId
+        : defaultBranchId;
   const effectiveTrainerId =
     isTrainerView && !isConsult && coachProfile
       ? coachProfile.id
@@ -219,7 +223,7 @@ export function PortalPtAndConsultationsView({
           branchId: effectiveBranchId,
           purchaseId: activePurchaseForMember ? activePurchaseForMember.id : null,
           scheduledDate,
-          status: logStatus,
+          status: 'Completed',
           workoutSummary: workoutSummary.trim() || 'Personal Training Session',
           notes,
         });
@@ -227,7 +231,7 @@ export function PortalPtAndConsultationsView({
           setBookingError(res.error ?? 'Could not log PT session.');
         } else {
           setBookingSuccess(
-            `${logStatus === 'Completed' ? 'Session logged' : 'No-show recorded'} for ${selectedMemberObj?.fullName ?? 'trainee'} on ${scheduledDate}.`,
+            `Completed session logged for ${selectedMemberObj?.fullName ?? 'trainee'} on ${scheduledDate}.`,
           );
           setWorkoutSummary('');
           setNotes('');
@@ -448,11 +452,17 @@ export function PortalPtAndConsultationsView({
                     onChange={(e) => setPickedMemberId(Number(e.target.value))}
                     className="mainline-input"
                   >
-                    {bookableMembers.map((m) => (
-                      <option key={m.id} value={String(m.id)}>
-                        {m.fullName} ({m.memberCode})
-                      </option>
-                    ))}
+                    {bookableMembers.map((m) => {
+                      const activePkg = ptPurchases.find(
+                        (p) => p.memberId === m.id && p.remainingSessions > 0,
+                      );
+                      return (
+                        <option key={m.id} value={String(m.id)}>
+                          {m.fullName} ({m.memberCode})
+                          {!isConsult && activePkg ? ` · ${activePkg.remainingSessions} left` : ''}
+                        </option>
+                      );
+                    })}
                   </select>
                 )}
               </div>
@@ -463,7 +473,7 @@ export function PortalPtAndConsultationsView({
                   <strong className="text-[#24292F]">
                     {selectedMemberPrimaryTrainer?.fullName ?? 'Unassigned'}
                   </strong>{' '}
-                  · You can select any active trainer as a substitute if unavailable.
+                  · Any active trainer can cover if unavailable.
                 </p>
               )}
 
@@ -477,7 +487,7 @@ export function PortalPtAndConsultationsView({
                     disabled={isTrainerView && !isConsult}
                     value={String(effectiveTrainerId)}
                     onChange={(e) => setPickedTrainerId(Number(e.target.value))}
-                    className="mainline-input"
+                    className="mainline-input disabled:bg-black/[0.03] disabled:text-[#24292F]"
                   >
                     {effectiveTrainerList.map((t) => (
                       <option key={t.id} value={String(t.id)}>
@@ -501,6 +511,14 @@ export function PortalPtAndConsultationsView({
                       <option value="Video">Video Link</option>
                       <option value="Phone">Phone</option>
                     </select>
+                  ) : isTrainerView ? (
+                    <input
+                      id="pt-branch"
+                      type="text"
+                      readOnly
+                      value={branchNameById.get(effectiveBranchId) ?? 'Assigned branch'}
+                      className="mainline-input bg-black/[0.03] text-[#24292F] cursor-default"
+                    />
                   ) : (
                     <select
                       id="pt-branch"
@@ -511,11 +529,6 @@ export function PortalPtAndConsultationsView({
                       {bookingBranches.map((b) => (
                         <option key={b.id} value={String(b.id)}>
                           {b.name}
-                          {isMemberView && visitingBranch && b.id === visitingBranch.id
-                            ? ' (Visiting today)'
-                            : isMemberView && homeBranch && b.id === homeBranch.id
-                              ? ' (Home branch)'
-                              : ''}
                         </option>
                       ))}
                     </select>
@@ -565,33 +578,17 @@ export function PortalPtAndConsultationsView({
               </div>
             ) : (
               <div className="form-section-card space-y-3">
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label htmlFor="pt-date" className="mainline-label">
-                      Session date
-                    </label>
-                    <input
-                      id="pt-date"
-                      type="date"
-                      value={scheduledDate}
-                      onChange={(e) => setScheduledDate(e.target.value)}
-                      className="mainline-input px-2.5 text-[13px] tabular-nums"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="pt-outcome" className="mainline-label">
-                      Outcome
-                    </label>
-                    <select
-                      id="pt-outcome"
-                      value={logStatus}
-                      onChange={(e) => setLogStatus(e.target.value as 'Completed' | 'Missed')}
-                      className="mainline-input text-[13px]"
-                    >
-                      <option value="Completed">Completed</option>
-                      <option value="Missed">No-show (deduct)</option>
-                    </select>
-                  </div>
+                <div>
+                  <label htmlFor="pt-date" className="mainline-label">
+                    Session date
+                  </label>
+                  <input
+                    id="pt-date"
+                    type="date"
+                    value={scheduledDate}
+                    onChange={(e) => setScheduledDate(e.target.value)}
+                    className="mainline-input px-2.5 text-[13px] tabular-nums"
+                  />
                 </div>
                 <div>
                   <label htmlFor="pt-summary" className="mainline-label">
@@ -610,7 +607,7 @@ export function PortalPtAndConsultationsView({
 
             <div>
               <label htmlFor="pt-notes" className="block text-[12px] font-medium text-[#24292F] mb-1">
-                {isConsult ? 'Consultation notes' : 'Trainer notes (optional)'}
+                {isConsult ? 'Consultation notes' : 'Note'}
               </label>
               <textarea
                 id="pt-notes"
@@ -620,7 +617,7 @@ export function PortalPtAndConsultationsView({
                 placeholder={
                   isConsult
                     ? 'Recommendations, follow-up plan...'
-                    : 'Weights, RPE, modifications...'
+                    : 'Weights, RPE, cues, modifications...'
                 }
                 className="w-full rounded-[10px] border border-black/15 px-3 py-2 text-[13px]"
               />
@@ -653,16 +650,26 @@ export function PortalPtAndConsultationsView({
         </section>
         )}
 
-        {/* Sessions Log */}
+        {/* Sessions Log / Trainer Monthly Calendar */}
         <section className="lg:col-span-7 mainline-surface rounded-[16px] p-5 sm:p-6">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="font-display text-[18px] font-semibold tracking-[-0.025em] text-black">
-              {isConsult ? 'Consultation calendar' : 'Logged PT sessions'}
-            </h2>
-            <span className="text-[12px] text-[#737373] tabular-nums">
-              {filteredSessions.length} total
-            </span>
-          </div>
+          {!isConsult ? (
+            <PtSessionCalendar
+              mode="trainer"
+              sessions={filteredSessions}
+              branches={branches}
+              title="PT session calendar"
+              compact
+            />
+          ) : (
+            <>
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="font-display text-[18px] font-semibold tracking-[-0.025em] text-black">
+                  Consultation calendar
+                </h2>
+                <span className="text-[12px] text-[#737373] tabular-nums">
+                  {filteredSessions.length} total
+                </span>
+              </div>
 
           {filteredSessions.length === 0 ? (
             <p className="text-[13px] text-[#737373] py-6">
@@ -751,6 +758,8 @@ export function PortalPtAndConsultationsView({
                 </div>
               ))}
             </div>
+          )}
+            </>
           )}
         </section>
       </div>

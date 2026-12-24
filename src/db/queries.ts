@@ -1405,7 +1405,7 @@ export async function executeWorkspaceMutation(
 
       case 'assign_pt_package': {
         const memberId = Number(payload.memberId);
-        const ptPackageId = Number(payload.ptPackageId);
+        const ptPackageId = Number(payload.ptPackageId ?? payload.packageId);
         const trainerId = Number(payload.trainerId);
         const paidNowInput = Number(payload.paidNowInr ?? -1);
         const paymentMode = String(payload.paymentMode ?? 'UPI');
@@ -1458,12 +1458,11 @@ export async function executeWorkspaceMutation(
           })
           .returning();
 
-        if (!member.assignedTrainerId) {
-          await db
-            .update(members)
-            .set({ assignedTrainerId: trainer.id })
-            .where(and(eq(members.id, member.id), eq(members.tenantId, tenantId)));
-        }
+        // Assigning a PT package always links the selected trainer and marks the trainee as a PT member.
+        await db
+          .update(members)
+          .set({ assignedTrainerId: trainer.id })
+          .where(and(eq(members.id, member.id), eq(members.tenantId, tenantId)));
 
         const gst = calculateGstInvoice({
           subtotalInr: pkg.priceInr,
@@ -1788,6 +1787,12 @@ export async function executeWorkspaceMutation(
             error: 'Consultations module is disabled for this gym.',
           };
         }
+        if (actorRole === 'front_desk' && sessionType === 'PT') {
+          return {
+            ok: false,
+            error: 'PT sessions are logged directly by trainers from the trainer portal.',
+          };
+        }
 
         const [member] = await db
           .select()
@@ -1903,14 +1908,13 @@ export async function executeWorkspaceMutation(
         const memberId = Number(payload.memberId);
         const trainerId = Number(payload.trainerId);
         const branchId = Number(payload.branchId);
-        const statusRaw = String(payload.status ?? 'Completed');
-        const nextStatus: 'Completed' | 'Missed' =
-          statusRaw === 'Missed' ? 'Missed' : 'Completed';
+        // Every logged PT session is directly marked Completed (no status selector).
+        const nextStatus: 'Completed' = 'Completed';
         const loggedDate = String(
           payload.scheduledDate ?? new Date().toISOString().slice(0, 10),
         ).slice(0, 10);
         const workoutSummary = String(
-          payload.workoutSummary ?? 'Walk-in Personal Training Session',
+          payload.workoutSummary ?? 'Personal Training Session',
         )
           .trim()
           .slice(0, 200);
@@ -1932,7 +1936,9 @@ export async function executeWorkspaceMutation(
         if (!trainer.isActive) {
           return { ok: false, error: 'This trainer is pending activation.' };
         }
-        const effectiveBranchId = branchId || member.branchId;
+        // Trainers always log sessions under their assigned studio branch.
+        const effectiveBranchId =
+          actorRole === 'trainer' ? trainer.branchId : branchId || member.branchId;
         if (!assertBranch(effectiveBranchId)) {
           return { ok: false, error: 'Forbidden: You can only log sessions in your assigned branch.' };
         }
@@ -2012,7 +2018,7 @@ export async function executeWorkspaceMutation(
             .update(ptPurchases)
             .set({
               remainingSessions: nextRemaining,
-              status: nextRemaining === 0 ? 'Expired' : activePurchase.status,
+              status: nextRemaining === 0 ? 'Exhausted' : activePurchase.status,
             })
             .where(eq(ptPurchases.id, activePurchase.id));
         }
@@ -2350,6 +2356,109 @@ export async function executeWorkspaceMutation(
           entityType: 'MembershipPlan',
           entityId: String(planId),
           details: `Deleted plan ${target.name}.`,
+        });
+
+        return { ok: true };
+      }
+
+      case 'create_pt_package': {
+        if (!actorMeta.canManagePlans) {
+          return { ok: false, error: 'Forbidden: Only Admin or Super Admin can create PT packages.' };
+        }
+        const name = String(payload.name ?? '').trim();
+        const sessionsCount = Math.max(1, Math.round(Number(payload.sessionsCount ?? 0)));
+        const validityDays = Math.max(1, Math.round(Number(payload.validityDays ?? 30)));
+        const priceInr = Math.max(0, Math.round(Number(payload.priceInr ?? 0)));
+        const requestedTrainerId = payload.trainerId ? Number(payload.trainerId) : null;
+
+        if (!name || priceInr <= 0 || sessionsCount <= 0) {
+          return {
+            ok: false,
+            error: 'Package name, session count, and a positive price (INR) are required.',
+          };
+        }
+
+        let trainerId: number | null = null;
+        let trainerName = 'Any Certified Coach';
+        let isGeneric = true;
+
+        if (requestedTrainerId) {
+          const [matchedTrainer] = await db
+            .select()
+            .from(trainers)
+            .where(and(eq(trainers.id, requestedTrainerId), eq(trainers.tenantId, tenantId)))
+            .limit(1);
+          if (!matchedTrainer) {
+            return { ok: false, error: 'Selected coach not found in this gym.' };
+          }
+          trainerId = matchedTrainer.id;
+          trainerName = matchedTrainer.fullName;
+          isGeneric = false;
+        }
+
+        const [created] = await db
+          .insert(ptPackages)
+          .values({
+            tenantId,
+            name,
+            sessionsCount,
+            validityDays,
+            priceInr,
+            trainerId,
+            trainerName,
+            isGeneric,
+          })
+          .returning();
+
+        await db.insert(auditLogs).values({
+          tenantId,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'PT_PACKAGE_CREATED',
+          entityType: 'PtPackage',
+          entityId: String(created.id),
+          details: `Created PT package ${name} (${sessionsCount} sessions, ${validityDays}d, INR ${priceInr}).`,
+        });
+
+        return { ok: true };
+      }
+
+      case 'delete_pt_package': {
+        if (!actorMeta.canManagePlans) {
+          return { ok: false, error: 'Forbidden: Only Admin or Super Admin can delete PT packages.' };
+        }
+        const ptPackageId = Number(payload.ptPackageId ?? payload.packageId);
+        const [target] = await db
+          .select()
+          .from(ptPackages)
+          .where(and(eq(ptPackages.id, ptPackageId), eq(ptPackages.tenantId, tenantId)))
+          .limit(1);
+        if (!target) return { ok: false, error: 'PT package not found.' };
+
+        const [linkedPurchasesRow] = await db
+          .select({ n: count() })
+          .from(ptPurchases)
+          .where(and(eq(ptPurchases.tenantId, tenantId), eq(ptPurchases.packageId, ptPackageId)));
+        const linkedCount = Number(linkedPurchasesRow?.n ?? 0);
+        if (linkedCount > 0) {
+          return {
+            ok: false,
+            error: `Cannot delete "${target.name}" because ${linkedCount} member enrollment(s) reference it.`,
+          };
+        }
+
+        await db
+          .delete(ptPackages)
+          .where(and(eq(ptPackages.id, ptPackageId), eq(ptPackages.tenantId, tenantId)));
+
+        await db.insert(auditLogs).values({
+          tenantId,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'PT_PACKAGE_DELETED',
+          entityType: 'PtPackage',
+          entityId: String(ptPackageId),
+          details: `Deleted PT package ${target.name}.`,
         });
 
         return { ok: true };

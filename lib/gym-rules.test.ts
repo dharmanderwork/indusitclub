@@ -299,12 +299,16 @@ test('plan management, branch deletion guards, and trainer/consultant onboarding
     assert.equal(canPerformAction(r, 'create_plan'), true);
     assert.equal(canPerformAction(r, 'toggle_plan_status'), true);
     assert.equal(canPerformAction(r, 'delete_plan'), true);
+    assert.equal(canPerformAction(r, 'create_pt_package'), true);
+    assert.equal(canPerformAction(r, 'delete_pt_package'), true);
     assert.equal(canPerformAction(r, 'delete_branch'), true);
   }
   for (const r of ['branch_manager', 'front_desk', 'trainer', 'consultant', 'member'] as const) {
     assert.equal(ROLE_META[r].canManagePlans, false);
     assert.equal(ROLE_META[r].canDeleteBranches, false);
     assert.equal(canPerformAction(r, 'create_plan'), false);
+    assert.equal(canPerformAction(r, 'create_pt_package'), false);
+    assert.equal(canPerformAction(r, 'delete_pt_package'), false);
     assert.equal(canPerformAction(r, 'delete_branch'), false);
   }
 
@@ -641,7 +645,12 @@ test('consultation module toggle, PT member tracking, assessment edit RBAC, walk
   assert.equal(isPtMember(3, purchases), false);
   assert.equal(isPtMember(99, purchases), false);
 
-  // PT portal walk-in log action allowlist
+  // PT portal walk-in log action allowlist & removed tabs
+  assert.equal(isSectionAllowedForRole('member', 'pt'), false);
+  assert.equal(ROLE_META.member.mobilePrimaryTabs.includes('pt'), false);
+  assert.equal(isSectionAllowedForRole('front_desk', 'pt'), false);
+  assert.equal(canPerformAction('front_desk', 'log_pt_session'), false);
+  assert.equal(isSectionAllowedForRole('trainer', 'pt'), true);
   assert.equal(canPerformAction('trainer', 'log_pt_session'), true);
   assert.equal(canPerformAction('trainer', 'schedule_pt_session'), false);
   assert.equal(canPerformAction('front_desk', 'assign_pt_package'), true);

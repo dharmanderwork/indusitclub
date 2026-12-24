@@ -749,7 +749,7 @@ export function GymPortalApp({
 
     if (action === 'assign_pt_package') {
       const memberId = Number(payload.memberId);
-      const packageId = Number(payload.packageId);
+      const packageId = Number(payload.ptPackageId ?? payload.packageId);
       const trainerId = Number(payload.trainerId);
       const member = bundle.members.find((m) => m.id === memberId);
       const pkg = bundle.ptPackages.find((p) => p.id === packageId);
@@ -826,9 +826,7 @@ export function GymPortalApp({
       setBundle({
         ...bundle,
         members: bundle.members.map((m) =>
-          m.id === member.id && !m.assignedTrainerId
-            ? { ...m, assignedTrainerId: trainer.id }
-            : m,
+          m.id === member.id ? { ...m, assignedTrainerId: trainer.id } : m,
         ),
         ptPurchases: [newPurchase, ...bundle.ptPurchases],
         invoices: [newInv, ...bundle.invoices],
@@ -1078,7 +1076,7 @@ export function GymPortalApp({
       const branchId = Number(payload.branchId);
       const purchaseId = payload.purchaseId ? Number(payload.purchaseId) : null;
       const scheduledDate = String(payload.scheduledDate ?? nowIso.slice(0, 10));
-      const status = payload.status === 'Missed' ? 'Missed' : 'Completed';
+      const status: 'Completed' = 'Completed';
       const workoutSummary = String(payload.workoutSummary ?? 'Personal Training').trim() || 'Personal Training';
       const notes = String(payload.notes ?? '').trim();
 
@@ -1119,7 +1117,7 @@ export function GymPortalApp({
           {
             id: nextId,
             tenantId: tenant.id,
-            branchId: branchId || member.branchId,
+            branchId: role === 'trainer' ? trainer.branchId : branchId || member.branchId,
             purchaseId: targetPurchase?.id ?? null,
             memberId: member.id,
             memberName: member.fullName,
@@ -1275,6 +1273,64 @@ export function GymPortalApp({
       setBundle({
         ...bundle,
         plans: bundle.plans.filter((p) => p.id !== planId),
+      });
+      return { ok: true };
+    }
+
+    if (action === 'create_pt_package') {
+      if (!ROLE_META[role].canManagePlans) {
+        return { ok: false, error: 'Only Admin or Super Admin can create PT packages.' };
+      }
+      const name = String(payload.name ?? '').trim();
+      const sessionsCount = Math.max(1, Math.round(Number(payload.sessionsCount ?? 0)));
+      const validityDays = Math.max(1, Math.round(Number(payload.validityDays ?? 30)));
+      const priceInr = Math.max(0, Math.round(Number(payload.priceInr ?? 0)));
+      const requestedTrainerId = payload.trainerId ? Number(payload.trainerId) : null;
+      if (!name || priceInr <= 0 || sessionsCount <= 0) {
+        return {
+          ok: false,
+          error: 'Package name, session count, and a positive price (INR) are required.',
+        };
+      }
+      const matchedTrainer = requestedTrainerId
+        ? bundle.trainers.find((t) => t.id === requestedTrainerId) ?? null
+        : null;
+      const nextId = Math.max(0, ...bundle.ptPackages.map((p) => p.id)) + 1;
+      setBundle({
+        ...bundle,
+        ptPackages: [
+          ...bundle.ptPackages,
+          {
+            id: nextId,
+            tenantId: tenant.id,
+            name,
+            sessionsCount,
+            validityDays,
+            priceInr,
+            trainerId: matchedTrainer?.id ?? null,
+            trainerName: matchedTrainer?.fullName ?? 'Any Certified Coach',
+            isGeneric: !matchedTrainer,
+          },
+        ],
+      });
+      return { ok: true };
+    }
+
+    if (action === 'delete_pt_package') {
+      if (!ROLE_META[role].canManagePlans) {
+        return { ok: false, error: 'Only Admin or Super Admin can delete PT packages.' };
+      }
+      const ptPackageId = Number(payload.ptPackageId ?? payload.packageId);
+      const linked = bundle.ptPurchases.filter((p) => p.packageId === ptPackageId).length;
+      if (linked > 0) {
+        return {
+          ok: false,
+          error: `Cannot delete PT package while ${linked} member enrollment(s) reference it.`,
+        };
+      }
+      setBundle({
+        ...bundle,
+        ptPackages: bundle.ptPackages.filter((p) => p.id !== ptPackageId),
       });
       return { ok: true };
     }
@@ -2443,6 +2499,8 @@ export function GymPortalApp({
               tenant={activeTenant}
               branches={bundle.branches}
               plans={bundle.plans}
+              ptPackages={bundle.ptPackages}
+              trainers={bundle.trainers}
               canDeleteBranch={roleMeta.canDeleteBranches}
               canManagePlans={roleMeta.canManagePlans}
               onCreateBranch={(p) => runAction('create_branch', p)}
@@ -2452,6 +2510,8 @@ export function GymPortalApp({
                 runAction('toggle_plan_status', { planId, isActive })
               }
               onDeletePlan={(planId) => runAction('delete_plan', { planId })}
+              onCreatePtPackage={(p) => runAction('create_pt_package', p)}
+              onDeletePtPackage={(ptPackageId) => runAction('delete_pt_package', { ptPackageId })}
               onUpdateWebsiteCms={(p) => runAction('update_website_cms', p)}
             />
           )}
@@ -2509,6 +2569,7 @@ export function GymPortalApp({
             <PortalMemberHomeView
               tenant={activeTenant}
               branches={bundle.branches}
+              trainers={bundle.trainers}
               member={currentMember}
               todayVisitingBranchId={todayVisitingBranchId}
               attendance={memberOwnAttendance}

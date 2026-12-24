@@ -19,6 +19,7 @@ import type {
   MemberRecord,
   MembershipPlanRecord,
   PaymentRecord,
+  PtPackageRecord,
   PtPurchaseRecord,
   PtSessionRecord,
   TenantRecord,
@@ -27,16 +28,18 @@ import type {
 import {
   formatInr,
   isConsultationModuleEnabled,
-  resolveBodyStatsDisplay,
 } from '@/lib/gym-rules';
 import { QrPass } from './QrPass';
 import { AttendanceCalendarView } from './AttendanceCalendarView';
+import { PtSessionCalendar } from './PtSessionCalendar';
 
 /* 1. Branches, Plans & Public Website CMS */
 interface BranchesCmsProps {
   tenant: TenantRecord;
   branches: BranchRecord[];
   plans: MembershipPlanRecord[];
+  ptPackages?: PtPackageRecord[];
+  trainers?: TrainerRecord[];
   canDeleteBranch: boolean;
   canManagePlans: boolean;
   onCreateBranch: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
@@ -44,6 +47,8 @@ interface BranchesCmsProps {
   onCreatePlan: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
   onTogglePlanStatus: (planId: number, isActive: boolean) => Promise<{ ok: boolean; error?: string }>;
   onDeletePlan: (planId: number) => Promise<{ ok: boolean; error?: string }>;
+  onCreatePtPackage?: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
+  onDeletePtPackage?: (ptPackageId: number) => Promise<{ ok: boolean; error?: string }>;
   onUpdateWebsiteCms: (payload: {
     websiteHeroTitle: string;
     websiteHeroSubtitle: string;
@@ -55,6 +60,8 @@ export function PortalBranchesCmsView({
   tenant,
   branches,
   plans,
+  ptPackages = [],
+  trainers = [],
   canDeleteBranch,
   canManagePlans,
   onCreateBranch,
@@ -62,6 +69,8 @@ export function PortalBranchesCmsView({
   onCreatePlan,
   onTogglePlanStatus,
   onDeletePlan,
+  onCreatePtPackage,
+  onDeletePtPackage,
   onUpdateWebsiteCms,
 }: BranchesCmsProps) {
   const [name, setName] = useState('');
@@ -88,6 +97,15 @@ export function PortalBranchesCmsView({
   const [planMsg, setPlanMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [confirmDeletePlanId, setConfirmDeletePlanId] = useState<number | null>(null);
   const [busyPlanId, setBusyPlanId] = useState<number | null>(null);
+
+  const [ptPkgName, setPtPkgName] = useState('');
+  const [ptSessionsCount, setPtSessionsCount] = useState(12);
+  const [ptValidityDays, setPtValidityDays] = useState(60);
+  const [ptPriceInr, setPtPriceInr] = useState(15000);
+  const [ptTrainerId, setPtTrainerId] = useState('');
+  const [ptPkgMsg, setPtPkgMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [confirmDeletePtPkgId, setConfirmDeletePtPkgId] = useState<number | null>(null);
+  const [busyPtPkgId, setBusyPtPkgId] = useState<number | null>(null);
 
   const [heroTitle, setHeroTitle] = useState(tenant.websiteHeroTitle);
   const [heroSubtitle, setHeroSubtitle] = useState(tenant.websiteHeroSubtitle);
@@ -167,6 +185,40 @@ export function PortalBranchesCmsView({
       res.ok
         ? { tone: 'ok', text: `Plan "${plan.name}" deleted.` }
         : { tone: 'err', text: res.error ?? 'Could not delete plan.' },
+    );
+  }
+
+  async function handleAddPtPackage(e: React.FormEvent) {
+    e.preventDefault();
+    if (!onCreatePtPackage) return;
+    setPtPkgMsg(null);
+    const res = await onCreatePtPackage({
+      name: ptPkgName,
+      sessionsCount: ptSessionsCount,
+      validityDays: ptValidityDays,
+      priceInr: ptPriceInr,
+      trainerId: ptTrainerId ? Number(ptTrainerId) : null,
+    });
+    if (res.ok) {
+      setPtPkgMsg({ tone: 'ok', text: `PT package "${ptPkgName}" created.` });
+      setPtPkgName('');
+      setPtTrainerId('');
+    } else {
+      setPtPkgMsg({ tone: 'err', text: res.error ?? 'Could not create PT package.' });
+    }
+  }
+
+  async function handleConfirmDeletePtPackage(pkg: PtPackageRecord) {
+    if (!onDeletePtPackage) return;
+    setBusyPtPkgId(pkg.id);
+    setPtPkgMsg(null);
+    const res = await onDeletePtPackage(pkg.id);
+    setBusyPtPkgId(null);
+    setConfirmDeletePtPkgId(null);
+    setPtPkgMsg(
+      res.ok
+        ? { tone: 'ok', text: `PT package "${pkg.name}" deleted.` }
+        : { tone: 'err', text: res.error ?? 'Could not delete PT package.' },
     );
   }
 
@@ -646,6 +698,169 @@ export function PortalBranchesCmsView({
           </form>
         )}
       </section>
+
+      {/* Personal Training Packages */}
+      <section className="mainline-surface rounded-[16px] p-5 sm:p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-[18px] font-semibold text-black">
+              PT packages ({ptPackages.length})
+            </h2>
+            <p className="text-[12px] text-[#737373]">
+              Create personal training session packs. Assigning a PT package to a member pairs them with a trainer and marks them as a PT Member.
+            </p>
+          </div>
+          <span className="text-[12px] text-[#737373] tabular-nums">
+            {ptPackages.length} packages
+          </span>
+        </div>
+
+        <div className="divide-y divide-black/[0.06]">
+          {ptPackages.length === 0 ? (
+            <p className="py-4 text-[13px] text-[#737373]">
+              No PT packages yet. Add your first package below.
+            </p>
+          ) : (
+            ptPackages.map((pkg) => {
+              const confirming = confirmDeletePtPkgId === pkg.id;
+              return (
+                <div
+                  key={pkg.id}
+                  className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <p className="text-[14px] font-semibold text-black">{pkg.name}</p>
+                    <p className="text-[12px] text-[#24292F] mt-0.5 tabular-nums">
+                      {pkg.sessionsCount} sessions · {pkg.validityDays} days · {formatInr(pkg.priceInr)} + GST · {pkg.trainerName}
+                    </p>
+                  </div>
+                  {canManagePlans && onDeletePtPackage && (
+                    <div className="flex items-center gap-2 shrink-0">
+                      {!confirming ? (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeletePtPkgId(pkg.id)}
+                          className="inline-flex h-8 items-center gap-1 rounded-[8px] border border-red-200 px-2.5 text-[12px] font-medium text-[#DC2626] hover:bg-red-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Delete
+                        </button>
+                      ) : (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={busyPtPkgId === pkg.id}
+                            onClick={() => void handleConfirmDeletePtPackage(pkg)}
+                            className="h-8 rounded-[8px] bg-[#DC2626] px-2.5 text-[12px] font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                          >
+                            Confirm
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeletePtPkgId(null)}
+                            className="h-8 rounded-[8px] border border-black/15 px-2.5 text-[12px] font-medium text-[#24292F]"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {canManagePlans && onCreatePtPackage && (
+          <form onSubmit={handleAddPtPackage} className="border-t border-black/[0.08] pt-4 space-y-3">
+            <p className="text-[13px] font-semibold text-black">Create PT package</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+              <div className="lg:col-span-2">
+                <label className="block text-[11px] text-[#737373] mb-1">Package name</label>
+                <input
+                  required
+                  value={ptPkgName}
+                  onChange={(e) => setPtPkgName(e.target.value)}
+                  placeholder="e.g. 12-Session Transformation Pack"
+                  className="w-full h-10 rounded-[10px] border border-black/15 px-3 text-[13px]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-[#737373] mb-1">Sessions</label>
+                <input
+                  required
+                  type="number"
+                  min={1}
+                  value={ptSessionsCount}
+                  onChange={(e) => setPtSessionsCount(Number(e.target.value))}
+                  className="w-full h-10 rounded-[10px] border border-black/15 px-3 text-[13px] tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-[#737373] mb-1">Validity (days)</label>
+                <input
+                  required
+                  type="number"
+                  min={1}
+                  value={ptValidityDays}
+                  onChange={(e) => setPtValidityDays(Number(e.target.value))}
+                  className="w-full h-10 rounded-[10px] border border-black/15 px-3 text-[13px] tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-[#737373] mb-1">Price (INR)</label>
+                <input
+                  required
+                  type="number"
+                  min={1}
+                  value={ptPriceInr}
+                  onChange={(e) => setPtPriceInr(Number(e.target.value))}
+                  className="w-full h-10 rounded-[10px] border border-black/15 px-3 text-[13px] tabular-nums"
+                />
+              </div>
+            </div>
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+              <div className="sm:w-72">
+                <label className="block text-[11px] text-[#737373] mb-1">
+                  Default coach (optional)
+                </label>
+                <select
+                  value={ptTrainerId}
+                  onChange={(e) => setPtTrainerId(e.target.value)}
+                  className="w-full h-10 rounded-[10px] border border-black/15 bg-white px-3 text-[13px]"
+                >
+                  <option value="">Any Certified Coach</option>
+                  {trainers
+                    .filter((t) => t.isActive && t.roleType === 'Trainer')
+                    .map((t) => (
+                      <option key={t.id} value={String(t.id)}>
+                        {t.fullName}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <button
+                type="submit"
+                className="mainline-btn-primary inline-flex h-10 items-center justify-center gap-1.5 rounded-[12px] px-4 text-[13px] font-medium"
+              >
+                <Plus className="h-4 w-4" />
+                Create PT package
+              </button>
+            </div>
+            {ptPkgMsg && (
+              <p
+                role={ptPkgMsg.tone === 'err' ? 'alert' : 'status'}
+                className={`text-[12px] font-medium ${
+                  ptPkgMsg.tone === 'err' ? 'text-[#DC2626]' : 'text-[#16A34A]'
+                }`}
+              >
+                {ptPkgMsg.text}
+              </p>
+            )}
+          </form>
+        )}
+      </section>
     </div>
   );
 }
@@ -1087,6 +1302,7 @@ export function PortalTenantsView({
 interface MemberHomeProps {
   tenant: TenantRecord;
   branches: BranchRecord[];
+  trainers?: TrainerRecord[];
   member: MemberRecord | undefined;
   todayVisitingBranchId?: number | null;
   attendance: AttendanceRecordItem[];
@@ -1098,12 +1314,12 @@ interface MemberHomeProps {
 export function PortalMemberHomeView({
   tenant,
   branches,
+  trainers = [],
   member,
   todayVisitingBranchId = null,
   attendance,
   ptPurchases,
   ptSessions,
-  fitnessSnapshots = [],
 }: MemberHomeProps) {
   if (!member) {
     return (
@@ -1120,20 +1336,17 @@ export function PortalMemberHomeView({
     : null;
 
   const isPendingApproval = member.status === 'Pending Approval';
-  const memberPt = ptPurchases.find(
-    (p) => p.memberId === member.id && p.status !== 'Cancelled' && p.status !== 'Expired',
-  );
+  const memberPt =
+    ptPurchases.find(
+      (p) => p.memberId === member.id && p.status !== 'Cancelled' && p.status !== 'Expired',
+    ) ?? null;
   const memberSessions = ptSessions.filter((s) => s.memberId === member.id);
   const memberAttendance = attendance.filter((a) => a.memberId === member.id);
-  const latestSnapshot =
-    fitnessSnapshots
-      .filter((s) => s.memberId === member.id)
-      .sort((a, b) => Date.parse(b.recordedAt) - Date.parse(a.recordedAt))[0] ?? null;
-  const bodyStats = resolveBodyStatsDisplay({
-    memberWeightKg: member.weightKg,
-    memberBodyFatPct: member.bodyFatPct,
-    latestSnapshot,
-  });
+  const assignedTrainerName =
+    memberPt?.trainerName ||
+    (member.assignedTrainerId
+      ? trainers.find((t) => t.id === member.assignedTrainerId)?.fullName ?? ''
+      : '');
   const usedPtSessions = memberPt
     ? Math.max(0, memberPt.totalSessions - memberPt.remainingSessions)
     : 0;
@@ -1156,7 +1369,11 @@ export function PortalMemberHomeView({
           {isPendingApproval ? 'Awaiting approval' : `Valid through ${member.endDate}`} ·{' '}
           {member.status}
         </p>
-        <div className="mt-5 grid grid-cols-3 gap-2.5 border-t border-white/25 pt-4 tabular-nums">
+        <div
+          className={`mt-5 grid ${
+            assignedTrainerName ? 'grid-cols-3' : 'grid-cols-2'
+          } gap-2.5 border-t border-white/25 pt-4 tabular-nums`}
+        >
           <div>
             <p className="text-[11px] text-white/75">Membership</p>
             <p className="font-display text-[16px] font-semibold text-white truncate">
@@ -1169,12 +1386,14 @@ export function PortalMemberHomeView({
               {memberPt ? `${memberPt.remainingSessions}/${memberPt.totalSessions}` : 'None'}
             </p>
           </div>
-          <div className="min-w-0">
-            <p className="text-[11px] text-white/75">Body stats</p>
-            <p className="font-display text-[14px] sm:text-[17px] font-semibold text-white whitespace-nowrap">
-              {bodyStats.label}
-            </p>
-          </div>
+          {assignedTrainerName && (
+            <div className="min-w-0">
+              <p className="text-[11px] text-white/75">Assigned trainer</p>
+              <p className="font-display text-[14px] sm:text-[16px] font-semibold text-white truncate">
+                {assignedTrainerName}
+              </p>
+            </div>
+          )}
         </div>
       </div>
 
@@ -1308,41 +1527,14 @@ export function PortalMemberHomeView({
         </section>
 
         <section className="md:col-span-7 liquid-glass-card rounded-[18px] p-5 space-y-4">
-          <h2 className="font-display text-[17px] font-semibold text-black">
-            PT session logs
-          </h2>
-          {memberSessions.length === 0 ? (
-            <p className="text-[13px] text-[#737373]">
-              No sessions logged yet. Sessions appear here as your trainer completes them.
-            </p>
-          ) : (
-            <div className="divide-y divide-black/[0.06]">
-              {memberSessions.slice(0, 6).map((s) => (
-                <div key={s.id} className="py-3">
-                  <div className="flex items-center justify-between gap-2 text-[13px]">
-                    <span className="font-medium text-black">
-                      {s.sessionType} · {s.trainerName} · {branchNameById.get(s.branchId) ?? homeBranchName}
-                    </span>
-                    <span
-                      className={`text-[12px] font-semibold shrink-0 ${
-                        s.status === 'Completed'
-                          ? 'text-[#16A34A]'
-                          : s.status === 'Scheduled'
-                            ? 'text-[#2667FF]'
-                            : 'text-[#737373]'
-                      }`}
-                    >
-                      {s.status}
-                    </span>
-                  </div>
-                  <p className="font-mono text-[11px] text-[#0550AE] tabular-nums mt-0.5">
-                    {s.scheduledDate}
-                  </p>
-                  {s.notes && <p className="text-[12px] text-[#737373] mt-1">{s.notes}</p>}
-                </div>
-              ))}
-            </div>
-          )}
+          <PtSessionCalendar
+            mode="member"
+            sessions={memberSessions}
+            branches={branches}
+            activePurchase={memberPt}
+            title="PT session calendar"
+            compact
+          />
 
           <div className="border-t border-black/[0.08] pt-3">
             <p className="text-[12px] font-medium text-[#737373] mb-2">
