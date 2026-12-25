@@ -17,11 +17,18 @@ import {
   ptPackages,
   ptPurchases,
   ptSessions,
+  staffShifts,
   tenants,
+  trainerSalaryPayments,
   trainers,
   users,
 } from './schema.ts';
-import { ensureDatabaseReady, getUserProfileColumnSupport } from './bootstrap.ts';
+import {
+  ensureDatabaseReady,
+  getExtraTableSupport,
+  getTrainerColumnSupport,
+  getUserProfileColumnSupport,
+} from './bootstrap.ts';
 import { ensureSeeded } from './seed.ts';
 import {
   getActiveClientSelector,
@@ -36,10 +43,12 @@ import {
 } from '../lib/auth-crypto.ts';
 import {
   applyPaymentOrRefund,
+  buildStaffQrToken,
   calculateGstInvoice,
   calculateMembershipEndDate,
   canApprovePendingMember,
   canAssignTargetRole,
+  canDeleteTrainerRole,
   canFillAssessmentForm,
   canResetMemberPassword,
   canSchedulePtSessionForPair,
@@ -55,9 +64,11 @@ import {
   isConsultationModuleEnabled,
   isLeadConverted,
   isWebsiteSignupMember,
+  parseShiftBreaks,
   resolveMemberRegistrationStatus,
   resolveStaffOnboardingDecision,
   ROLE_META,
+  toIstDateKey,
   toggleTenantModuleJson,
 } from '../../lib/gym-rules';
 import {
@@ -126,7 +137,24 @@ export async function getPublicSiteData(overrideClientId?: string) {
           )
           .orderBy(membershipPlans.priceInr),
         db
-          .select()
+          .select({
+            id: trainers.id,
+            tenantId: trainers.tenantId,
+            branchId: trainers.branchId,
+            fullName: trainers.fullName,
+            roleType: trainers.roleType,
+            speciality: trainers.speciality,
+            certifications: trainers.certifications,
+            bio: trainers.bio,
+            availability: trainers.availability,
+            consultationFeeInr: trainers.consultationFeeInr,
+            commissionPct: trainers.commissionPct,
+            ...(getTrainerColumnSupport().hasSalaryInr ? { salaryInr: trainers.salaryInr } : {}),
+            assignedMembersCount: trainers.assignedMembersCount,
+            sessionsDelivered: trainers.sessionsDelivered,
+            retentionPct: trainers.retentionPct,
+            isActive: trainers.isActive,
+          })
           .from(trainers)
           .where(
             and(eq(trainers.tenantId, activeTenant.id), eq(trainers.isActive, true)),
@@ -402,7 +430,28 @@ export async function getWorkspaceBundle(
         .from(membershipPlans)
         .where(eq(membershipPlans.tenantId, tid))
         .orderBy(membershipPlans.priceInr),
-      db.select().from(trainers).where(eq(trainers.tenantId, tid)).orderBy(trainers.id),
+      db
+        .select({
+          id: trainers.id,
+          tenantId: trainers.tenantId,
+          branchId: trainers.branchId,
+          fullName: trainers.fullName,
+          roleType: trainers.roleType,
+          speciality: trainers.speciality,
+          certifications: trainers.certifications,
+          bio: trainers.bio,
+          availability: trainers.availability,
+          consultationFeeInr: trainers.consultationFeeInr,
+          commissionPct: trainers.commissionPct,
+          ...(getTrainerColumnSupport().hasSalaryInr ? { salaryInr: trainers.salaryInr } : {}),
+          assignedMembersCount: trainers.assignedMembersCount,
+          sessionsDelivered: trainers.sessionsDelivered,
+          retentionPct: trainers.retentionPct,
+          isActive: trainers.isActive,
+        })
+        .from(trainers)
+        .where(eq(trainers.tenantId, tid))
+        .orderBy(trainers.id),
       db
         .select()
         .from(members)
@@ -657,9 +706,53 @@ export async function getWorkspaceBundle(
     } else if ((role === 'branch_manager' || role === 'front_desk') && assignedBranchId) {
       relevantTrainers = liveTenantTrainers.filter((t) => t.branchId === assignedBranchId);
     }
+    const extraTables = getExtraTableSupport();
+    const canSeeSalaries = role === 'super_admin' || role === 'gym_owner' || role === 'branch_manager' || !role;
+    const [rawSalaryPayments, rawStaffShifts] = await Promise.all([
+      canSeeSalaries && extraTables.hasSalaryPaymentsTable
+        ? db
+            .select()
+            .from(trainerSalaryPayments)
+            .where(eq(trainerSalaryPayments.tenantId, tid))
+            .orderBy(desc(trainerSalaryPayments.paidAt), desc(trainerSalaryPayments.id))
+        : Promise.resolve([]),
+      extraTables.hasStaffShiftsTable
+        ? db
+            .select()
+            .from(staffShifts)
+            .where(eq(staffShifts.tenantId, tid))
+            .orderBy(desc(staffShifts.checkInAt), desc(staffShifts.id))
+            .limit(200)
+        : Promise.resolve([]),
+    ]);
+
+    const scopedSalaryPayments =
+      role === 'branch_manager' && assignedBranchId
+        ? rawSalaryPayments.filter((p) => p.branchId === assignedBranchId)
+        : rawSalaryPayments;
+
+    const scopedStaffShifts =
+      role === 'member'
+        ? []
+        : role === 'front_desk' || role === 'trainer' || role === 'consultant'
+          ? rawStaffShifts.filter(
+              (s) =>
+                (!assignedBranchId || s.branchId === assignedBranchId) &&
+                (!options?.memberEmail ||
+                  s.staffEmail.toLowerCase() === options.memberEmail.toLowerCase()),
+            )
+          : role === 'branch_manager' && assignedBranchId
+            ? rawStaffShifts.filter((s) => s.branchId === assignedBranchId)
+            : rawStaffShifts;
+
     const maskedTrainers = relevantTrainers.map((t) => ({
       ...t,
       commissionPct: canSeeCommission ? t.commissionPct : 0,
+      salaryInr: canSeeSalaries
+        ? 'salaryInr' in t && typeof t.salaryInr === 'number'
+          ? t.salaryInr
+          : 0
+        : 0,
       consultationFeeInr: hidePricing ? 0 : t.consultationFeeInr,
     }));
     const maskedPlans = hidePricing
@@ -705,6 +798,15 @@ export async function getWorkspaceBundle(
       parqReviews: scopedParqReviews,
       fitnessTestSnapshots: scopedSnapshots,
       users: scopedUsers,
+      salaryPayments: scopedSalaryPayments.map((p) => ({
+        ...p,
+        paidAt: p.paidAt.toISOString(),
+      })),
+      staffShifts: scopedStaffShifts.map((s) => ({
+        ...s,
+        checkInAt: s.checkInAt.toISOString(),
+        checkOutAt: s.checkOutAt ? s.checkOutAt.toISOString() : null,
+      })),
     };
   } catch (error) {
     wrapDbError('getWorkspaceBundle', error);
@@ -2626,14 +2728,18 @@ export async function executeWorkspaceMutation(
         const email = normalizeEmail(String(payload.email ?? ''));
         const password = String(payload.password ?? '');
         const roleTypeRaw = String(payload.roleType ?? 'Trainer').trim();
-        const roleType = roleTypeRaw === 'Consultant' ? 'Consultant' : 'Trainer';
+        const roleType =
+          roleTypeRaw === 'Consultant' && isConsultationModuleEnabled(tenant.modulesJson)
+            ? 'Consultant'
+            : 'Trainer';
         const speciality = String(payload.speciality ?? '').trim();
         const certifications = String(payload.certifications ?? '').trim();
         const bio = String(payload.bio ?? '').trim();
         const availability =
-          String(payload.availability ?? 'Mon–Sat · 06:00–11:00 & 17:00–21:00').trim() ||
-          'Mon–Sat · 06:00–11:00 & 17:00–21:00';
+          String(payload.availability ?? 'Mon–Sat · 06:00–11:00').trim() ||
+          'Mon–Sat · 06:00–11:00';
         const consultationFeeInr = Math.max(0, Math.round(Number(payload.consultationFeeInr ?? 1200)));
+        const salaryInr = Math.max(0, Math.round(Number(payload.salaryInr ?? 0)));
         const commissionPct = decision.canSetCommission
           ? Math.min(80, Math.max(0, Math.round(Number(payload.commissionPct ?? 30))))
           : 0;
@@ -2663,6 +2769,7 @@ export async function executeWorkspaceMutation(
           return { ok: false, error: 'Selected branch does not belong to this gym.' };
         }
 
+        const hasSalaryCol = getTrainerColumnSupport().hasSalaryInr;
         const [created] = await db
           .insert(trainers)
           .values({
@@ -2678,12 +2785,13 @@ export async function executeWorkspaceMutation(
             availability,
             consultationFeeInr,
             commissionPct,
+            ...(hasSalaryCol ? { salaryInr } : {}),
             assignedMembersCount: 0,
             sessionsDelivered: 0,
             retentionPct: 100,
             isActive: decision.isActive,
           })
-          .returning();
+          .returning({ id: trainers.id });
 
         // Create/link portal login user when email + password provided
         if (email && password) {
@@ -2732,6 +2840,324 @@ export async function executeWorkspaceMutation(
         };
       }
 
+      case 'update_trainer': {
+        if (!canDeleteTrainerRole(actorRole)) {
+          return {
+            ok: false,
+            error: 'Forbidden: Only Branch Manager, Admin, or Super Admin can update trainer details.',
+          };
+        }
+        const trainerId = Number(payload.trainerId);
+        const [target] = await db
+          .select({ id: trainers.id, branchId: trainers.branchId, fullName: trainers.fullName })
+          .from(trainers)
+          .where(and(eq(trainers.id, trainerId), eq(trainers.tenantId, tenantId)))
+          .limit(1);
+        if (!target) return { ok: false, error: 'Trainer not found in this gym.' };
+        if (!assertBranch(target.branchId)) {
+          return { ok: false, error: 'Forbidden: Trainer belongs to another branch.' };
+        }
+        const fullName = String(payload.fullName ?? '').trim();
+        const speciality = String(payload.speciality ?? '').trim();
+        if (!fullName || !speciality) {
+          return { ok: false, error: 'Full name and speciality are required.' };
+        }
+        const roleTypeRaw = String(payload.roleType ?? 'Trainer').trim();
+        const roleType =
+          roleTypeRaw === 'Consultant' && isConsultationModuleEnabled(tenant.modulesJson)
+            ? 'Consultant'
+            : 'Trainer';
+        const nextBranchId =
+          actorRole === 'branch_manager' && actorBranchId
+            ? actorBranchId
+            : Number(payload.branchId || target.branchId);
+        const hasSalaryCol = getTrainerColumnSupport().hasSalaryInr;
+        const salaryInr = Math.max(0, Math.round(Number(payload.salaryInr ?? 0)));
+        const updateSet = {
+          fullName,
+          roleType,
+          branchId: nextBranchId,
+          speciality,
+          certifications: String(payload.certifications ?? '').trim() || 'Certified Specialist',
+          availability: String(payload.availability ?? 'Mon–Sat · 06:00–11:00').trim(),
+          bio: String(payload.bio ?? '').trim(),
+          consultationFeeInr: Math.max(0, Math.round(Number(payload.consultationFeeInr ?? 1200))),
+          commissionPct: Math.min(80, Math.max(0, Math.round(Number(payload.commissionPct ?? 30)))),
+          ...(hasSalaryCol && payload.salaryInr !== undefined ? { salaryInr } : {}),
+        };
+        await db
+          .update(trainers)
+          .set(updateSet)
+          .where(and(eq(trainers.id, trainerId), eq(trainers.tenantId, tenantId)));
+
+        await db.insert(auditLogs).values({
+          tenantId,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'TRAINER_UPDATED',
+          entityType: roleType,
+          entityId: String(trainerId),
+          details: `Updated ${roleType} profile ${fullName}.`,
+        });
+        return { ok: true };
+      }
+
+      case 'delete_trainer': {
+        if (!canDeleteTrainerRole(actorRole)) {
+          return {
+            ok: false,
+            error: 'Forbidden: Only Branch Manager, Admin, or Super Admin can delete trainers.',
+          };
+        }
+        const trainerId = Number(payload.trainerId);
+        const [target] = await db
+          .select({ id: trainers.id, branchId: trainers.branchId, fullName: trainers.fullName, roleType: trainers.roleType })
+          .from(trainers)
+          .where(and(eq(trainers.id, trainerId), eq(trainers.tenantId, tenantId)))
+          .limit(1);
+        if (!target) return { ok: false, error: 'Trainer not found in this gym.' };
+        if (!assertBranch(target.branchId)) {
+          return { ok: false, error: 'Forbidden: Trainer belongs to another branch.' };
+        }
+        const [linkedPurchases] = await db
+          .select({ cnt: count() })
+          .from(ptPurchases)
+          .where(and(eq(ptPurchases.tenantId, tenantId), eq(ptPurchases.trainerId, trainerId), eq(ptPurchases.status, 'Active')));
+        if ((linkedPurchases?.cnt ?? 0) > 0) {
+          return {
+            ok: false,
+            error: `Cannot delete ${target.fullName} while ${linkedPurchases.cnt} active PT package(s) are assigned. Reassign or deactivate instead.`,
+          };
+        }
+        const [anyPurchases] = await db
+          .select({ cnt: count() })
+          .from(ptPurchases)
+          .where(and(eq(ptPurchases.tenantId, tenantId), eq(ptPurchases.trainerId, trainerId)));
+        const [anySessions] = await db
+          .select({ cnt: count() })
+          .from(ptSessions)
+          .where(and(eq(ptSessions.tenantId, tenantId), eq(ptSessions.trainerId, trainerId)));
+        if ((anyPurchases?.cnt ?? 0) > 0 || (anySessions?.cnt ?? 0) > 0) {
+          return {
+            ok: false,
+            error: `${target.fullName} has historical PT records. Deactivate instead to keep audit history intact.`,
+          };
+        }
+        await db
+          .update(members)
+          .set({ assignedTrainerId: null })
+          .where(and(eq(members.tenantId, tenantId), eq(members.assignedTrainerId, trainerId)));
+        await db
+          .update(ptPackages)
+          .set({ trainerId: null })
+          .where(and(eq(ptPackages.tenantId, tenantId), eq(ptPackages.trainerId, trainerId)));
+        if (getExtraTableSupport().hasSalaryPaymentsTable) {
+          await db
+            .delete(trainerSalaryPayments)
+            .where(and(eq(trainerSalaryPayments.tenantId, tenantId), eq(trainerSalaryPayments.trainerId, trainerId)));
+        }
+        await db
+          .delete(trainers)
+          .where(and(eq(trainers.id, trainerId), eq(trainers.tenantId, tenantId)));
+
+        await db.insert(auditLogs).values({
+          tenantId,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'TRAINER_DELETED',
+          entityType: target.roleType,
+          entityId: String(trainerId),
+          details: `Deleted ${target.roleType} ${target.fullName}.`,
+        });
+        return { ok: true };
+      }
+
+      case 'update_trainer_salary': {
+        if (!canDeleteTrainerRole(actorRole)) {
+          return {
+            ok: false,
+            error: 'Forbidden: Only Branch Manager, Admin, or Super Admin can update salary.',
+          };
+        }
+        const trainerId = Number(payload.trainerId);
+        const salaryInr = Math.max(0, Math.round(Number(payload.salaryInr ?? 0)));
+        const [target] = await db
+          .select({ id: trainers.id, branchId: trainers.branchId, fullName: trainers.fullName })
+          .from(trainers)
+          .where(and(eq(trainers.id, trainerId), eq(trainers.tenantId, tenantId)))
+          .limit(1);
+        if (!target) return { ok: false, error: 'Trainer not found in this gym.' };
+        if (!assertBranch(target.branchId)) {
+          return { ok: false, error: 'Forbidden: Trainer belongs to another branch.' };
+        }
+        if (!getTrainerColumnSupport().hasSalaryInr) {
+          return { ok: false, error: 'Salary column migration pending. Please contact database admin.' };
+        }
+        await db
+          .update(trainers)
+          .set({ salaryInr })
+          .where(and(eq(trainers.id, trainerId), eq(trainers.tenantId, tenantId)));
+        await db.insert(auditLogs).values({
+          tenantId,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'TRAINER_SALARY_UPDATED',
+          entityType: 'Trainer',
+          entityId: String(trainerId),
+          details: `Updated monthly salary for ${target.fullName} to ₹${salaryInr}.`,
+        });
+        return { ok: true };
+      }
+
+      case 'record_salary_payment': {
+        if (!canDeleteTrainerRole(actorRole)) {
+          return {
+            ok: false,
+            error: 'Forbidden: Only Branch Manager, Admin, or Super Admin can record salary payouts.',
+          };
+        }
+        if (!getExtraTableSupport().hasSalaryPaymentsTable) {
+          return { ok: false, error: 'Salary payments table migration pending.' };
+        }
+        const trainerId = Number(payload.trainerId);
+        const amountInr = Math.round(Number(payload.amountInr ?? 0));
+        const monthLabel = String(payload.monthLabel ?? '').trim();
+        const paymentMode = String(payload.paymentMode ?? 'Bank Transfer').trim() || 'Bank Transfer';
+        const notes = String(payload.notes ?? '').trim();
+        if (amountInr <= 0) return { ok: false, error: 'Salary amount must be greater than zero.' };
+        if (!monthLabel) return { ok: false, error: 'Please select a salary month.' };
+
+        const [target] = await db
+          .select({ id: trainers.id, branchId: trainers.branchId, fullName: trainers.fullName })
+          .from(trainers)
+          .where(and(eq(trainers.id, trainerId), eq(trainers.tenantId, tenantId)))
+          .limit(1);
+        if (!target) return { ok: false, error: 'Trainer not found in this gym.' };
+        if (!assertBranch(target.branchId)) {
+          return { ok: false, error: 'Forbidden: Trainer belongs to another branch.' };
+        }
+
+        await db.insert(trainerSalaryPayments).values({
+          tenantId,
+          branchId: target.branchId,
+          trainerId: target.id,
+          trainerName: target.fullName,
+          monthLabel,
+          amountInr,
+          paymentMode,
+          referenceNo: `SAL-${Date.now().toString().slice(-6)}`,
+          notes,
+          paidBy: actor.email,
+        });
+        await db.insert(auditLogs).values({
+          tenantId,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'TRAINER_SALARY_PAID',
+          entityType: 'Trainer',
+          entityId: String(trainerId),
+          details: `Recorded salary payout of ₹${amountInr} for ${target.fullName} (${monthLabel}) via ${paymentMode}.`,
+        });
+        return { ok: true };
+      }
+
+      case 'staff_shift_action': {
+        if (!getExtraTableSupport().hasStaffShiftsTable) {
+          return { ok: false, error: 'Staff shifts table migration pending.' };
+        }
+        const shiftAction = String(payload.shiftAction ?? '').trim();
+        const branchId = Number(payload.branchId || actorBranchId || 0);
+        if (!branchId) return { ok: false, error: 'Branch is required for shift check-in.' };
+        const [targetBranch] = await db
+          .select({ id: branches.id, code: branches.code })
+          .from(branches)
+          .where(and(eq(branches.id, branchId), eq(branches.tenantId, tenantId)))
+          .limit(1);
+        if (!targetBranch) return { ok: false, error: 'Branch not found in this gym.' };
+
+        const now = new Date();
+        const nowIso = now.toISOString();
+        const shiftDate = toIstDateKey(nowIso);
+        const staffName = String(payload.staffName ?? actor.email.split('@')[0]).trim();
+        const qrToken = buildStaffQrToken(actorRole, actor.email, targetBranch.code);
+
+        const [openShift] = await db
+          .select()
+          .from(staffShifts)
+          .where(
+            and(
+              eq(staffShifts.tenantId, tenantId),
+              eq(staffShifts.staffEmail, actor.email),
+              isNull(staffShifts.checkOutAt),
+            ),
+          )
+          .orderBy(desc(staffShifts.id))
+          .limit(1);
+
+        if (shiftAction === 'check_in') {
+          if (openShift) return { ok: false, error: 'You are already checked in for your shift.' };
+          await db.insert(staffShifts).values({
+            tenantId,
+            branchId: targetBranch.id,
+            staffEmail: actor.email,
+            staffName,
+            staffRole: actorRole,
+            shiftDate,
+            qrToken,
+            status: 'Working',
+            checkInAt: now,
+            breaksJson: '[]',
+          });
+          return { ok: true };
+        }
+
+        if (!openShift) {
+          return { ok: false, error: 'No active shift found. Please check in first.' };
+        }
+        const breaks = parseShiftBreaks(openShift.breaksJson);
+
+        if (shiftAction === 'break_start') {
+          if (openShift.status === 'On Break') {
+            return { ok: false, error: 'You are already on a break.' };
+          }
+          breaks.push({ startAt: nowIso, endAt: null });
+          await db
+            .update(staffShifts)
+            .set({ status: 'On Break', breaksJson: JSON.stringify(breaks) })
+            .where(eq(staffShifts.id, openShift.id));
+          return { ok: true };
+        }
+
+        if (shiftAction === 'break_end') {
+          if (openShift.status !== 'On Break') {
+            return { ok: false, error: 'You are not currently on a break.' };
+          }
+          const lastOpen = [...breaks].reverse().find((b) => !b.endAt);
+          if (lastOpen) lastOpen.endAt = nowIso;
+          await db
+            .update(staffShifts)
+            .set({ status: 'Working', breaksJson: JSON.stringify(breaks) })
+            .where(eq(staffShifts.id, openShift.id));
+          return { ok: true };
+        }
+
+        if (shiftAction === 'check_out') {
+          const lastOpen = [...breaks].reverse().find((b) => !b.endAt);
+          if (lastOpen) lastOpen.endAt = nowIso;
+          await db
+            .update(staffShifts)
+            .set({
+              status: 'Checked Out',
+              checkOutAt: now,
+              breaksJson: JSON.stringify(breaks),
+            })
+            .where(eq(staffShifts.id, openShift.id));
+          return { ok: true };
+        }
+
+        return { ok: false, error: 'Unsupported shift action.' };
+      }
+
       case 'set_trainer_active': {
         if (!actorMeta.canActivateStaff) {
           return {
@@ -2742,7 +3168,7 @@ export async function executeWorkspaceMutation(
         const trainerId = Number(payload.trainerId);
         const isActive = Boolean(payload.isActive);
         const [target] = await db
-          .select()
+          .select({ id: trainers.id, branchId: trainers.branchId, fullName: trainers.fullName, roleType: trainers.roleType })
           .from(trainers)
           .where(and(eq(trainers.id, trainerId), eq(trainers.tenantId, tenantId)))
           .limit(1);

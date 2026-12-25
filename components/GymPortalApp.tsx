@@ -12,10 +12,12 @@ import { PortalAuthForm, type PortalAuthUser } from './PortalAuthForm';
 import type { PortalSection, UserRole, WorkspaceBundle } from '@/lib/types';
 import {
   applyPaymentOrRefund,
+  buildStaffQrToken,
   calculateGstInvoice,
   calculateMembershipEndDate,
   canApprovePendingMember,
   canAssignTargetRole,
+  canDeleteTrainerRole,
   canFillAssessmentForm,
   canPerformAction,
   canResetMemberPassword,
@@ -32,6 +34,7 @@ import {
   isConsultationModuleEnabled,
   isLeadConverted,
   isWebsiteSignupMember,
+  parseShiftBreaks,
   resolveMemberRegistrationStatus,
   resolveStaffOnboardingDecision,
   ROLE_META,
@@ -1484,7 +1487,11 @@ export function GymPortalApp({
       if (!fullName || !speciality) {
         return { ok: false, error: 'Full name and speciality are required.' };
       }
-      const roleType = String(payload.roleType ?? 'Trainer') === 'Consultant' ? 'Consultant' : 'Trainer';
+      const roleTypeRaw = String(payload.roleType ?? 'Trainer');
+      const roleType =
+        roleTypeRaw === 'Consultant' && isConsultationModuleEnabled(tenant.modulesJson)
+          ? 'Consultant'
+          : 'Trainer';
       const nextId = Math.max(0, ...bundle.trainers.map((t) => t.id)) + 1;
       setBundle({
         ...bundle,
@@ -1500,8 +1507,9 @@ export function GymPortalApp({
             certifications: String(payload.certifications ?? '').trim() || 'Certified Specialist',
             bio: String(payload.bio ?? '').trim(),
             availability:
-              String(payload.availability ?? 'Mon–Sat · 06:00–11:00 & 17:00–21:00').trim(),
+              String(payload.availability ?? 'Mon–Sat · 06:00–11:00').trim(),
             consultationFeeInr: Math.max(0, Math.round(Number(payload.consultationFeeInr ?? 1200))),
+            salaryInr: Math.max(0, Math.round(Number(payload.salaryInr ?? 0))),
             commissionPct: decision.canSetCommission
               ? Math.min(80, Math.max(0, Math.round(Number(payload.commissionPct ?? 30))))
               : 0,
@@ -1518,6 +1526,224 @@ export function GymPortalApp({
           ? ''
           : 'Application submitted as Pending Activation. A Branch Manager or Admin must activate this profile before bookings open.',
       };
+    }
+
+    if (action === 'update_trainer') {
+      if (!canDeleteTrainerRole(role)) {
+        return {
+          ok: false,
+          error: 'Only Branch Manager, Admin, or Super Admin can update trainers.',
+        };
+      }
+      const trainerId = Number(payload.trainerId);
+      const fullName = String(payload.fullName ?? '').trim();
+      const speciality = String(payload.speciality ?? '').trim();
+      if (!fullName || !speciality) {
+        return { ok: false, error: 'Full name and speciality are required.' };
+      }
+      const roleType =
+        String(payload.roleType ?? 'Trainer') === 'Consultant' &&
+        isConsultationModuleEnabled(tenant.modulesJson)
+          ? 'Consultant'
+          : 'Trainer';
+      setBundle({
+        ...bundle,
+        trainers: bundle.trainers.map((t) =>
+          t.id === trainerId
+            ? {
+                ...t,
+                fullName,
+                roleType,
+                branchId: Number(payload.branchId || t.branchId),
+                speciality,
+                certifications:
+                  String(payload.certifications ?? '').trim() || t.certifications,
+                availability:
+                  String(payload.availability ?? t.availability).trim(),
+                consultationFeeInr: Math.max(
+                  0,
+                  Math.round(Number(payload.consultationFeeInr ?? t.consultationFeeInr)),
+                ),
+                salaryInr: Math.max(
+                  0,
+                  Math.round(Number(payload.salaryInr ?? t.salaryInr ?? 0)),
+                ),
+                commissionPct: Math.min(
+                  80,
+                  Math.max(0, Math.round(Number(payload.commissionPct ?? t.commissionPct))),
+                ),
+                bio: String(payload.bio ?? t.bio).trim(),
+              }
+            : t,
+        ),
+      });
+      return { ok: true };
+    }
+
+    if (action === 'delete_trainer') {
+      if (!canDeleteTrainerRole(role)) {
+        return {
+          ok: false,
+          error: 'Only Branch Manager, Admin, or Super Admin can delete trainers.',
+        };
+      }
+      const trainerId = Number(payload.trainerId);
+      const target = bundle.trainers.find((t) => t.id === trainerId);
+      if (!target) return { ok: false, error: 'Trainer not found.' };
+      const hasActivePt = bundle.ptPurchases.some(
+        (p) => p.trainerId === trainerId && p.status === 'Active',
+      );
+      if (hasActivePt) {
+        return {
+          ok: false,
+          error: `Cannot delete ${target.fullName} while active PT packages are assigned. Deactivate instead.`,
+        };
+      }
+      const hasHistory =
+        bundle.ptPurchases.some((p) => p.trainerId === trainerId) ||
+        bundle.ptSessions.some((s) => s.trainerId === trainerId);
+      if (hasHistory) {
+        return {
+          ok: false,
+          error: `${target.fullName} has historical PT records. Deactivate instead to preserve audit history.`,
+        };
+      }
+      setBundle({
+        ...bundle,
+        trainers: bundle.trainers.filter((t) => t.id !== trainerId),
+        members: bundle.members.map((m) =>
+          m.assignedTrainerId === trainerId ? { ...m, assignedTrainerId: null } : m,
+        ),
+        ptPackages: bundle.ptPackages.map((p) =>
+          p.trainerId === trainerId ? { ...p, trainerId: null } : p,
+        ),
+        salaryPayments: (bundle.salaryPayments ?? []).filter((p) => p.trainerId !== trainerId),
+      });
+      return { ok: true };
+    }
+
+    if (action === 'update_trainer_salary') {
+      if (!canDeleteTrainerRole(role)) {
+        return {
+          ok: false,
+          error: 'Only Branch Manager, Admin, or Super Admin can update salary.',
+        };
+      }
+      const trainerId = Number(payload.trainerId);
+      const salaryInr = Math.max(0, Math.round(Number(payload.salaryInr ?? 0)));
+      setBundle({
+        ...bundle,
+        trainers: bundle.trainers.map((t) =>
+          t.id === trainerId ? { ...t, salaryInr } : t,
+        ),
+      });
+      return { ok: true };
+    }
+
+    if (action === 'record_salary_payment') {
+      if (!canDeleteTrainerRole(role)) {
+        return {
+          ok: false,
+          error: 'Only Branch Manager, Admin, or Super Admin can record salary payouts.',
+        };
+      }
+      const trainerId = Number(payload.trainerId);
+      const amountInr = Math.round(Number(payload.amountInr ?? 0));
+      const monthLabel = String(payload.monthLabel ?? '').trim();
+      const target = bundle.trainers.find((t) => t.id === trainerId);
+      if (!target) return { ok: false, error: 'Trainer not found.' };
+      if (amountInr <= 0) return { ok: false, error: 'Salary amount must be greater than zero.' };
+      const existingPays = bundle.salaryPayments ?? [];
+      const nextPayId = Math.max(0, ...existingPays.map((p) => p.id)) + 1;
+      setBundle({
+        ...bundle,
+        salaryPayments: [
+          {
+            id: nextPayId,
+            tenantId: tenant.id,
+            branchId: target.branchId,
+            trainerId: target.id,
+            trainerName: target.fullName,
+            monthLabel,
+            amountInr,
+            paymentMode: String(payload.paymentMode ?? 'Bank Transfer'),
+            referenceNo: `SAL-${nowIso.replace(/\D/g, '').slice(-6)}`,
+            notes: String(payload.notes ?? '').trim(),
+            paidBy: ROLE_META[role].label,
+            paidAt: nowIso,
+          },
+          ...existingPays,
+        ],
+      });
+      return { ok: true };
+    }
+
+    if (action === 'staff_shift_action') {
+      const shiftAction = String(payload.shiftAction ?? '');
+      const branchId = Number(payload.branchId || bundle.branches[0]?.id || 1);
+      const branch = bundle.branches.find((b) => b.id === branchId);
+      const staffEmail = `${role}@indusfitclub.com`;
+      const staffName = String(payload.staffName || ROLE_META[role].label);
+      const shifts = bundle.staffShifts ?? [];
+      const openIdx = shifts.findIndex(
+        (s) => s.staffEmail.toLowerCase() === staffEmail.toLowerCase() && !s.checkOutAt,
+      );
+      if (shiftAction === 'check_in') {
+        if (openIdx !== -1) return { ok: false, error: 'You are already checked in.' };
+        const nextShiftId = Math.max(0, ...shifts.map((s) => s.id)) + 1;
+        setBundle({
+          ...bundle,
+          staffShifts: [
+            {
+              id: nextShiftId,
+              tenantId: tenant.id,
+              branchId,
+              staffEmail,
+              staffName,
+              staffRole: role,
+              shiftDate: toIstDateKey(nowIso),
+              qrToken: buildStaffQrToken(role, staffEmail, branch?.code ?? 'MAIN'),
+              status: 'Working',
+              checkInAt: nowIso,
+              checkOutAt: null,
+              breaksJson: '[]',
+            },
+            ...shifts,
+          ],
+        });
+        return { ok: true };
+      }
+      if (openIdx === -1) {
+        return { ok: false, error: 'No active shift found. Please check in first.' };
+      }
+      const openShift = shifts[openIdx];
+      const breaks = parseShiftBreaks(openShift.breaksJson);
+      let nextStatus = openShift.status;
+      let nextCheckOut: string | null = openShift.checkOutAt;
+      if (shiftAction === 'break_start') {
+        if (openShift.status === 'On Break') return { ok: false, error: 'Already on a break.' };
+        breaks.push({ startAt: nowIso, endAt: null });
+        nextStatus = 'On Break';
+      } else if (shiftAction === 'break_end') {
+        if (openShift.status !== 'On Break') return { ok: false, error: 'Not currently on a break.' };
+        const lastOpen = [...breaks].reverse().find((b) => !b.endAt);
+        if (lastOpen) lastOpen.endAt = nowIso;
+        nextStatus = 'Working';
+      } else if (shiftAction === 'check_out') {
+        const lastOpen = [...breaks].reverse().find((b) => !b.endAt);
+        if (lastOpen) lastOpen.endAt = nowIso;
+        nextStatus = 'Checked Out';
+        nextCheckOut = nowIso;
+      }
+      setBundle({
+        ...bundle,
+        staffShifts: shifts.map((s, idx) =>
+          idx === openIdx
+            ? { ...s, status: nextStatus, checkOutAt: nextCheckOut, breaksJson: JSON.stringify(breaks) }
+            : s,
+        ),
+      });
+      return { ok: true };
     }
 
     if (action === 'set_trainer_active') {
@@ -2483,6 +2709,11 @@ export function GymPortalApp({
               attendance={scopedAttendance}
               canOverride={roleMeta.canOverrideCheckIn}
               canViewDues={roleMeta.canManageBilling}
+              actorRole={role}
+              actorEmail={authUser?.email || `${role}@indusfitclub.com`}
+              actorName={authUser?.name || ROLE_META[role].label}
+              staffShifts={bundle.staffShifts ?? []}
+              onStaffShiftAction={(p) => runAction('staff_shift_action', p)}
               onCheckIn={(p) => runAction('check_in', p)}
               onCheckOut={async (attendanceId) => {
                 await runAction('check_out', { attendanceId });
@@ -2599,6 +2830,7 @@ export function GymPortalApp({
               tenant={activeTenant}
               invoices={visibleScopedInvoices}
               payments={visibleScopedPayments}
+              members={visibleScopedMembers}
               canApproveHighRefund={roleMeta.canApproveHighRefund}
               canViewRevenue={roleMeta.canViewRevenue}
               isMemberView={false}
@@ -2661,6 +2893,8 @@ export function GymPortalApp({
               users={scopedTeamUsers}
               trainers={scopedTrainers}
               branches={bundle.branches}
+              salaryPayments={bundle.salaryPayments ?? []}
+              consultationsEnabled={consultationsEnabled}
               canViewTeam={roleMeta.canViewTeam}
               canManageTeam={roleMeta.canManageTeam}
               canOnboardStaff={roleMeta.canOnboardStaff}
@@ -2668,6 +2902,10 @@ export function GymPortalApp({
               canViewCommission={roleMeta.canViewCommission}
               onUpdateUserRole={(p) => runAction('update_user_role', p)}
               onOnboardTrainer={(p) => runAction('onboard_trainer', p)}
+              onUpdateTrainer={(p) => runAction('update_trainer', p)}
+              onDeleteTrainer={(p) => runAction('delete_trainer', p)}
+              onUpdateTrainerSalary={(p) => runAction('update_trainer_salary', p)}
+              onRecordSalaryPayment={(p) => runAction('record_salary_payment', p)}
               onSetTrainerActive={(p) => runAction('set_trainer_active', p)}
             />
           )}

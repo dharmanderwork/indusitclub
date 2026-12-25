@@ -106,10 +106,51 @@ export const trainers = pgTable('trainers', {
   availability: text('availability').notNull(),
   consultationFeeInr: integer('consultation_fee_inr').notNull().default(1200),
   commissionPct: integer('commission_pct').notNull().default(30),
+  salaryInr: integer('salary_inr').notNull().default(0),
   assignedMembersCount: integer('assigned_members_count').notNull().default(0),
   sessionsDelivered: integer('sessions_delivered').notNull().default(0),
   retentionPct: integer('retention_pct').notNull().default(92),
   isActive: boolean('is_active').notNull().default(true),
+});
+
+export const trainerSalaryPayments = pgTable('trainer_salary_payments', {
+  id: serial('id').primaryKey(),
+  tenantId: integer('tenant_id')
+    .references(() => tenants.id)
+    .notNull(),
+  branchId: integer('branch_id')
+    .references(() => branches.id)
+    .notNull(),
+  trainerId: integer('trainer_id')
+    .references(() => trainers.id)
+    .notNull(),
+  trainerName: text('trainer_name').notNull(),
+  monthLabel: text('month_label').notNull(),
+  amountInr: integer('amount_inr').notNull(),
+  paymentMode: text('payment_mode').notNull().default('Bank Transfer'),
+  referenceNo: text('reference_no').notNull().default(''),
+  notes: text('notes').notNull().default(''),
+  paidBy: text('paid_by').notNull().default('Admin'),
+  paidAt: timestamp('paid_at').defaultNow().notNull(),
+});
+
+export const staffShifts = pgTable('staff_shifts', {
+  id: serial('id').primaryKey(),
+  tenantId: integer('tenant_id')
+    .references(() => tenants.id)
+    .notNull(),
+  branchId: integer('branch_id')
+    .references(() => branches.id)
+    .notNull(),
+  staffEmail: text('staff_email').notNull(),
+  staffName: text('staff_name').notNull(),
+  staffRole: text('staff_role').notNull().default('front_desk'),
+  shiftDate: text('shift_date').notNull(),
+  qrToken: text('qr_token').notNull(),
+  status: text('status').notNull().default('Working'),
+  checkInAt: timestamp('check_in_at').defaultNow().notNull(),
+  checkOutAt: timestamp('check_out_at'),
+  breaksJson: text('breaks_json').notNull().default('[]'),
 });
 
 export const members = pgTable('members', {

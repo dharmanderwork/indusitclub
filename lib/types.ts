@@ -92,10 +92,46 @@ export interface TrainerRecord {
   availability: string;
   consultationFeeInr: number;
   commissionPct: number;
+  salaryInr?: number;
   assignedMembersCount: number;
   sessionsDelivered: number;
   retentionPct: number;
   isActive: boolean;
+}
+
+export interface SalaryPaymentRecord {
+  id: number;
+  tenantId: number;
+  branchId: number;
+  trainerId: number;
+  trainerName: string;
+  monthLabel: string;
+  amountInr: number;
+  paymentMode: PaymentMode | string;
+  referenceNo: string;
+  notes: string;
+  paidBy: string;
+  paidAt: string;
+}
+
+export interface StaffShiftBreak {
+  startAt: string;
+  endAt: string | null;
+}
+
+export interface StaffShiftRecord {
+  id: number;
+  tenantId: number;
+  branchId: number;
+  staffEmail: string;
+  staffName: string;
+  staffRole: UserRole | string;
+  shiftDate: string;
+  qrToken: string;
+  status: 'Working' | 'On Break' | 'Checked Out' | string;
+  checkInAt: string;
+  checkOutAt: string | null;
+  breaksJson: string;
 }
 
 export interface MemberRecord {
@@ -388,4 +424,6 @@ export interface WorkspaceBundle {
   parqReviews: ParqReviewRecord[];
   fitnessTestSnapshots: FitnessTestSnapshotRecord[];
   users?: StaffUserRecord[];
+  salaryPayments?: SalaryPaymentRecord[];
+  staffShifts?: StaffShiftRecord[];
 }

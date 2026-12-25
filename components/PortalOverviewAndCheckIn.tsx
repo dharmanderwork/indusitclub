@@ -4,13 +4,16 @@ import { useCallback, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
-  Camera,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
+  Coffee,
+  Loader2,
+  LogIn,
   LogOut,
   MapPin,
-  QrCode,
+  Play,
   Search,
   ShieldAlert,
   UserCheck,
@@ -25,18 +28,153 @@ import type {
   PortalSection,
   PtPurchaseRecord,
   PtSessionRecord,
+  StaffShiftRecord,
   TenantRecord,
   UserRole,
 } from '@/lib/types';
 import {
+  buildStaffQrToken,
+  computeBreakMinutes,
   evaluateCheckInEligibility,
   evaluateCrossBranchCheckIn,
   formatInr,
+  getMembersExpiringWithinDays,
   isPtMember,
-  resolveMemberByQrOrQuery,
+  parseShiftBreaks,
   toIstDateKey,
 } from '@/lib/gym-rules';
-import { QrScannerPanel } from './QrScannerPanel';
+import { QrPass } from './QrPass';
+
+function formatIstClock(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleTimeString('en-IN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+    timeZone: 'Asia/Kolkata',
+  });
+}
+
+function MembershipsAttentionCard({
+  members,
+  todayIst,
+  ctaLabel,
+  onCtaClick,
+}: {
+  members: MemberRecord[];
+  todayIst: string;
+  ctaLabel: string;
+  onCtaClick: () => void;
+}) {
+  const [tab, setTab] = useState<'expiring' | 'expired' | 'frozen'>('expiring');
+  const expiringMembers = useMemo(
+    () => getMembersExpiringWithinDays(members, todayIst, 5),
+    [members, todayIst],
+  );
+  const expiredMembers = useMemo(
+    () => members.filter((m) => m.status === 'Expired'),
+    [members],
+  );
+  const frozenMembers = useMemo(
+    () => members.filter((m) => m.status === 'Frozen'),
+    [members],
+  );
+
+  const visibleList =
+    tab === 'expiring' ? expiringMembers : tab === 'expired' ? expiredMembers : frozenMembers;
+
+  return (
+    <section className="lg:col-span-6 mainline-surface rounded-[16px] p-5 sm:p-6 flex flex-col">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <h2 className="font-display text-[18px] font-semibold tracking-[-0.025em] text-black">
+          Memberships needing attention
+        </h2>
+        <button
+          type="button"
+          onClick={onCtaClick}
+          className="text-[13px] font-medium text-[#0550AE] hover:underline whitespace-nowrap"
+        >
+          {ctaLabel}
+        </button>
+      </div>
+
+      <div className="inline-flex flex-wrap items-center gap-1 rounded-[10px] bg-[#F4F4F5] p-1 mb-3 self-start">
+        <button
+          type="button"
+          onClick={() => setTab('expiring')}
+          className={`rounded-[7px] px-2.5 py-1 text-[12px] font-medium tabular-nums transition-colors ${
+            tab === 'expiring' ? 'bg-white text-black shadow-xs' : 'text-[#737373] hover:text-black'
+          }`}
+        >
+          Expiring (5d) ({expiringMembers.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('expired')}
+          className={`rounded-[7px] px-2.5 py-1 text-[12px] font-medium tabular-nums transition-colors ${
+            tab === 'expired' ? 'bg-white text-black shadow-xs' : 'text-[#737373] hover:text-black'
+          }`}
+        >
+          Expired ({expiredMembers.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('frozen')}
+          className={`rounded-[7px] px-2.5 py-1 text-[12px] font-medium tabular-nums transition-colors ${
+            tab === 'frozen' ? 'bg-white text-black shadow-xs' : 'text-[#737373] hover:text-black'
+          }`}
+        >
+          Frozen ({frozenMembers.length})
+        </button>
+      </div>
+
+      {visibleList.length === 0 ? (
+        <p className="text-[13px] text-[#737373] py-6">
+          {tab === 'expiring'
+            ? 'No active memberships expiring in the next 5 days.'
+            : tab === 'expired'
+              ? 'No expired memberships in this branch.'
+              : 'No frozen memberships in this branch.'}
+        </p>
+      ) : (
+        <div className="divide-y divide-black/[0.06] max-h-[280px] overflow-y-auto pr-1">
+          {visibleList.map((m) => {
+            const daysLeft = 'daysLeft' in m && typeof m.daysLeft === 'number' ? m.daysLeft : null;
+            return (
+              <div key={m.id} className="flex items-center justify-between py-3 gap-3">
+                <div className="min-w-0">
+                  <p className="text-[14px] font-medium text-black truncate">{m.fullName}</p>
+                  <p className="text-[12px] text-[#737373] tabular-nums">
+                    {m.memberCode} · {m.planName} · {tab === 'expiring' ? `Ends ${m.endDate}` : `Ended ${m.endDate}`}
+                  </p>
+                </div>
+                <span
+                  className={`text-[12px] font-medium whitespace-nowrap shrink-0 tabular-nums ${
+                    tab === 'expired'
+                      ? 'text-[#DC2626]'
+                      : tab === 'frozen'
+                        ? 'text-[#D97706]'
+                        : daysLeft === 0
+                          ? 'text-[#DC2626]'
+                          : 'text-[#D97706]'
+                  }`}
+                >
+                  {tab === 'expiring'
+                    ? daysLeft === 0
+                      ? 'Ends today'
+                      : `${daysLeft}d left`
+                    : m.status}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
 
 interface OverviewProps {
   role: UserRole;
@@ -501,16 +639,8 @@ export function PortalOverviewView({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => onNavigate('checkin')}
-              className="mainline-btn-primary inline-flex h-10 items-center gap-2 rounded-[12px] px-4 text-[14px] font-medium whitespace-nowrap"
-            >
-              <QrCode className="h-4 w-4" />
-              Scan member QR
-            </button>
-            <button
-              type="button"
               onClick={() => onNavigate('members')}
-              className="mainline-btn-outline inline-flex h-10 items-center gap-2 rounded-[12px] px-4 text-[14px] font-medium whitespace-nowrap"
+              className="mainline-btn-primary inline-flex h-10 items-center gap-2 rounded-[12px] px-4 text-[14px] font-medium whitespace-nowrap"
             >
               Register member
             </button>
@@ -549,43 +679,12 @@ export function PortalOverviewView({
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <section className="lg:col-span-6 mainline-surface rounded-[16px] p-5 sm:p-6">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="font-display text-[18px] font-semibold text-black">
-                Memberships needing attention
-              </h2>
-              <button
-                type="button"
-                onClick={() => onNavigate('billing')}
-                className="text-[13px] font-medium text-[#0550AE] hover:underline"
-              >
-                Collect dues
-              </button>
-            </div>
-            {attentionMembers.length === 0 ? (
-              <p className="text-[13px] text-[#737373] py-4">No expired or frozen memberships.</p>
-            ) : (
-              <div className="divide-y divide-black/[0.06]">
-                {attentionMembers.slice(0, 6).map((m) => (
-                  <div key={m.id} className="flex items-center justify-between py-3 gap-3">
-                    <div className="min-w-0">
-                      <p className="text-[14px] font-medium text-black truncate">{m.fullName}</p>
-                      <p className="text-[12px] text-[#737373] tabular-nums">
-                        {m.memberCode} · {m.planName} · Ended {m.endDate}
-                      </p>
-                    </div>
-                    <span
-                      className={`text-[12px] font-medium shrink-0 ${
-                        m.status === 'Expired' ? 'text-[#DC2626]' : 'text-[#D97706]'
-                      }`}
-                    >
-                      {m.status}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
+          <MembershipsAttentionCard
+            members={members}
+            todayIst={todayIst}
+            ctaLabel="Collect dues"
+            onCtaClick={() => onNavigate('billing')}
+          />
 
           <section className="lg:col-span-6 mainline-surface rounded-[16px] p-5 sm:p-6">
             <div className="flex items-center justify-between mb-3">
@@ -600,20 +699,24 @@ export function PortalOverviewView({
                 Open check-in log
               </button>
             </div>
-            <div className="divide-y divide-black/[0.06]">
-              {attendance.slice(0, 6).map((rec) => (
-                <div key={rec.id} className="flex items-center justify-between py-3 gap-3">
-                  <div className="min-w-0">
-                    <p className="text-[14px] font-medium text-black truncate">{rec.memberName}</p>
-                    <p className="text-[12px] text-[#737373] tabular-nums">
-                      {rec.memberCode} · {branchNameById.get(rec.branchId) ?? 'Studio'} · {rec.method}
-                    </p>
+            <div className="divide-y divide-black/[0.06] max-h-[280px] overflow-y-auto pr-1">
+              {attendance.length === 0 ? (
+                <p className="text-[13px] text-[#737373] py-6">No check-in logs yet.</p>
+              ) : (
+                attendance.map((rec) => (
+                  <div key={rec.id} className="flex items-center justify-between py-3 gap-3">
+                    <div className="min-w-0">
+                      <p className="text-[14px] font-medium text-black truncate">{rec.memberName}</p>
+                      <p className="text-[12px] text-[#737373] tabular-nums">
+                        {rec.memberCode} · {branchNameById.get(rec.branchId) ?? 'Studio'} · {rec.method}
+                      </p>
+                    </div>
+                    <span className="text-[12px] font-medium text-[#16A34A] shrink-0">
+                      {rec.checkOutAt ? 'Checked out' : 'On floor'}
+                    </span>
                   </div>
-                  <span className="text-[12px] font-medium text-[#16A34A] shrink-0">
-                    {rec.checkOutAt ? 'Checked out' : 'On floor'}
-                  </span>
-                </div>
-              ))}
+                ))
+              )}
             </div>
           </section>
         </div>
@@ -638,16 +741,8 @@ export function PortalOverviewView({
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => onNavigate('checkin')}
-            className="mainline-btn-primary inline-flex h-10 items-center gap-2 rounded-[12px] px-4 text-[14px] font-medium whitespace-nowrap shrink-0"
-          >
-            <QrCode className="h-4 w-4" />
-            Quick check-in
-          </button>
-          <button
-            type="button"
             onClick={() => onNavigate('members')}
-            className="mainline-btn-outline inline-flex h-10 items-center gap-2 rounded-[12px] px-4 text-[14px] font-medium whitespace-nowrap shrink-0"
+            className="mainline-btn-primary inline-flex h-10 items-center gap-2 rounded-[12px] px-4 text-[14px] font-medium whitespace-nowrap shrink-0"
           >
             Register member
           </button>
@@ -768,45 +863,12 @@ export function PortalOverviewView({
 
       {/* Attention Required + Recent Check-ins */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <section className="lg:col-span-6 mainline-surface rounded-[16px] p-5 sm:p-6">
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="font-display text-[18px] font-semibold tracking-[-0.025em] text-black">
-              Memberships needing attention
-            </h2>
-            <button
-              type="button"
-              onClick={() => onNavigate('billing')}
-              className="text-[13px] font-medium text-[#0550AE] hover:underline whitespace-nowrap"
-            >
-              View dues
-            </button>
-          </div>
-          {attentionMembers.length === 0 ? (
-            <p className="text-[13px] text-[#737373] py-4">
-              All memberships in this branch are currently active.
-            </p>
-          ) : (
-            <div className="divide-y divide-black/[0.06]">
-              {attentionMembers.map((m) => (
-                <div key={m.id} className="flex items-center justify-between py-3 gap-3">
-                  <div className="min-w-0">
-                    <p className="text-[14px] font-medium text-black truncate">{m.fullName}</p>
-                    <p className="text-[12px] text-[#737373] tabular-nums">
-                      {m.memberCode} · {m.planName} · Ended {m.endDate}
-                    </p>
-                  </div>
-                  <span
-                    className={`text-[12px] font-medium whitespace-nowrap shrink-0 ${
-                      m.status === 'Expired' ? 'text-[#DC2626]' : 'text-[#D97706]'
-                    }`}
-                  >
-                    {m.status}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
+        <MembershipsAttentionCard
+          members={members}
+          todayIst={todayIst}
+          ctaLabel="View dues"
+          onCtaClick={() => onNavigate('billing')}
+        />
 
         <section className="lg:col-span-6 mainline-surface rounded-[16px] p-5 sm:p-6">
           <div className="flex items-center justify-between mb-3">
@@ -822,27 +884,31 @@ export function PortalOverviewView({
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>
-          <div className="divide-y divide-black/[0.06]">
-            {attendance.slice(0, 5).map((rec) => {
-              const checkInBranchName = branchNameById.get(rec.branchId) ?? 'Studio';
-              const homeBranchId = memberById.get(rec.memberId)?.branchId;
-              const isVisiting =
-                homeBranchId !== undefined && homeBranchId !== rec.branchId;
-              return (
-                <div key={rec.id} className="flex items-center justify-between py-3 gap-3">
-                  <div className="min-w-0">
-                    <p className="text-[14px] font-medium text-black truncate">{rec.memberName}</p>
-                    <p className="text-[12px] text-[#737373] tabular-nums">
-                      {rec.memberCode} · Checked in at {checkInBranchName}
-                      {isVisiting ? ' (Visiting)' : ''} · {rec.method}
-                    </p>
+          <div className="divide-y divide-black/[0.06] max-h-[280px] overflow-y-auto pr-1">
+            {attendance.length === 0 ? (
+              <p className="text-[13px] text-[#737373] py-6">No check-in logs yet.</p>
+            ) : (
+              attendance.map((rec) => {
+                const checkInBranchName = branchNameById.get(rec.branchId) ?? 'Studio';
+                const homeBranchId = memberById.get(rec.memberId)?.branchId;
+                const isVisiting =
+                  homeBranchId !== undefined && homeBranchId !== rec.branchId;
+                return (
+                  <div key={rec.id} className="flex items-center justify-between py-3 gap-3">
+                    <div className="min-w-0">
+                      <p className="text-[14px] font-medium text-black truncate">{rec.memberName}</p>
+                      <p className="text-[12px] text-[#737373] tabular-nums">
+                        {rec.memberCode} · Checked in at {checkInBranchName}
+                        {isVisiting ? ' (Visiting)' : ''} · {rec.method}
+                      </p>
+                    </div>
+                    <span className="text-[12px] font-medium text-[#16A34A] whitespace-nowrap shrink-0">
+                      {rec.checkOutAt ? 'Checked out' : 'On floor'}
+                    </span>
                   </div>
-                  <span className="text-[12px] font-medium text-[#16A34A] whitespace-nowrap shrink-0">
-                    {rec.checkOutAt ? 'Checked out' : 'On floor'}
-                  </span>
-                </div>
-              );
-            })}
+                );
+              })
+            )}
           </div>
         </section>
       </div>
@@ -858,6 +924,15 @@ interface CheckInProps {
   attendance: AttendanceRecordItem[];
   canOverride: boolean;
   canViewDues?: boolean;
+  actorRole?: UserRole;
+  actorEmail?: string;
+  actorName?: string;
+  staffShifts?: StaffShiftRecord[];
+  onStaffShiftAction?: (params: {
+    shiftAction: 'check_in' | 'break_start' | 'break_end' | 'check_out';
+    branchId: number;
+    staffName: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
   onCheckIn: (params: {
     memberId: number;
     branchId: number;
@@ -875,11 +950,15 @@ export function PortalCheckInView({
   attendance,
   canOverride,
   canViewDues = true,
+  actorRole,
+  actorEmail = 'staff@indusfitclub.com',
+  actorName = 'Staff Member',
+  staffShifts = [],
+  onStaffShiftAction,
   onCheckIn,
   onCheckOut,
 }: CheckInProps) {
   const [scanQuery, setScanQuery] = useState('');
-  const [scannerOpen, setScannerOpen] = useState(false);
   const [blockedMember, setBlockedMember] = useState<MemberRecord | null>(null);
   const [overrideReason, setOverrideReason] = useState('');
   const [feedback, setFeedback] = useState<{
@@ -887,6 +966,14 @@ export function PortalCheckInView({
     message: string;
   } | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [shiftBusy, setShiftBusy] = useState<string | null>(null);
+  const [shiftFeedback, setShiftFeedback] = useState<{
+    tone: 'success' | 'error';
+    message: string;
+  } | null>(null);
+
+  const showStaffShift = actorRole === 'front_desk' || actorRole === 'trainer';
+  const [todayIst] = useState(() => toIstDateKey(new Date().toISOString()));
 
   const branchById = useMemo(
     () => new Map(branches.map((b) => [b.id, b])),
@@ -908,6 +995,56 @@ export function PortalCheckInView({
 
   const deskBranchId = activeDeskBranch?.id ?? 1;
   const deskBranchName = activeDeskBranch?.name ?? 'Main Studio';
+  const deskBranchCode = activeDeskBranch?.code ?? 'MAIN';
+
+  const myShifts = useMemo(
+    () =>
+      staffShifts.filter(
+        (s) => s.staffEmail.toLowerCase() === actorEmail.toLowerCase(),
+      ),
+    [staffShifts, actorEmail],
+  );
+  const activeShift = useMemo(
+    () => myShifts.find((s) => !s.checkOutAt) ?? null,
+    [myShifts],
+  );
+  const todayShifts = useMemo(
+    () => myShifts.filter((s) => s.shiftDate === todayIst),
+    [myShifts, todayIst],
+  );
+  const staffQrToken = useMemo(
+    () =>
+      activeShift?.qrToken ||
+      buildStaffQrToken(actorRole || 'staff', actorEmail, deskBranchCode),
+    [activeShift, actorRole, actorEmail, deskBranchCode],
+  );
+
+  async function triggerShiftAction(
+    shiftAction: 'check_in' | 'break_start' | 'break_end' | 'check_out',
+  ) {
+    if (!onStaffShiftAction || shiftBusy) return;
+    setShiftBusy(shiftAction);
+    setShiftFeedback(null);
+    const res = await onStaffShiftAction({
+      shiftAction,
+      branchId: deskBranchId,
+      staffName: actorName,
+    });
+    setShiftBusy(null);
+    if (!res.ok) {
+      setShiftFeedback({ tone: 'error', message: res.error ?? 'Could not update shift status.' });
+    } else {
+      const msg =
+        shiftAction === 'check_in'
+          ? 'Shift started — you are now checked in.'
+          : shiftAction === 'break_start'
+            ? 'Break started.'
+            : shiftAction === 'break_end'
+              ? 'Break ended — back on shift.'
+              : 'Shift ended — checked out successfully.';
+      setShiftFeedback({ tone: 'success', message: msg });
+    }
+  }
 
   const duesByMember = useMemo(() => {
     const map = new Map<number, number>();
@@ -917,7 +1054,7 @@ export function PortalCheckInView({
     return map;
   }, [allInvoices]);
 
-  // Front desk can look up & scan ANY club member across all branches (cross-branch check-in)
+  // Front desk can look up ANY club member across all branches (cross-branch manual check-in)
   const filteredMembers = useMemo(() => {
     const q = scanQuery.trim().toLowerCase();
     if (!q) return allMembers;
@@ -925,7 +1062,6 @@ export function PortalCheckInView({
       (m) =>
         m.fullName.toLowerCase().includes(q) ||
         m.memberCode.toLowerCase().includes(q) ||
-        m.qrToken.toLowerCase().includes(q) ||
         m.phone.toLowerCase().includes(q),
     );
   }, [allMembers, scanQuery]);
@@ -1001,7 +1137,7 @@ export function PortalCheckInView({
               tone: safeWarning ? 'warning' : 'success',
               message: safeWarning
                 ? `${member.fullName} checked in at ${deskBranchName} — ${safeWarning}`
-                : `${member.fullName} (${member.memberCode}) checked in at ${deskBranchName} via ${method}.`,
+                : `${member.fullName} (${member.memberCode}) checked in at ${deskBranchName}.`,
             });
           }
         }
@@ -1012,34 +1148,10 @@ export function PortalCheckInView({
     [branchById, canOverride, canViewDues, deskBranchId, deskBranchName, duesByMember, liveInside, onCheckIn],
   );
 
-  const handleDecodedQr = useCallback(
-    (rawToken: string) => {
-      setScanQuery(rawToken);
-      const matched = resolveMemberByQrOrQuery(allMembers, rawToken);
-      if (!matched) {
-        setFeedback({
-          tone: 'error',
-          message: `QR code "${rawToken}" did not match any active club member pass.`,
-        });
-        return;
-      }
-      void attemptCheckIn(matched, 'QR');
-    },
-    [allMembers, attemptCheckIn],
-  );
-
   function handleSearchSubmit(e: React.FormEvent) {
     e.preventDefault();
-    const matched = resolveMemberByQrOrQuery(allMembers, scanQuery);
-    if (matched) {
-      void attemptCheckIn(matched, 'QR');
-    } else if (filteredMembers.length === 1) {
+    if (filteredMembers.length === 1) {
       void attemptCheckIn(filteredMembers[0], 'Manual');
-    } else if (scanQuery.trim()) {
-      setFeedback({
-        tone: 'error',
-        message: 'No exact QR pass or member code matched. Select a member below or scan their QR.',
-      });
     }
   }
 
@@ -1050,23 +1162,181 @@ export function PortalCheckInView({
           <p className="text-[12px] text-[#737373] flex flex-wrap items-center gap-1.5">
             <MapPin className="h-3.5 w-3.5 text-[#2667FF]" />
             <span>
-              Active desk: <strong className="font-medium text-black">{deskBranchName}</strong>
-              {activeDeskBranch ? ` (${activeDeskBranch.code})` : ''} · Members from any branch can check in here
+              Active branch: <strong className="font-medium text-black">{deskBranchName}</strong>
+              {activeDeskBranch ? ` (${activeDeskBranch.code})` : ''} · Turnstile &amp; floor occupancy log
             </span>
           </p>
           <h1 className="font-display mt-1 text-[24px] sm:text-[28px] font-semibold tracking-[-0.025em] text-black">
-            Member check-in desk
+            Check-in desk
           </h1>
         </div>
-        <button
-          type="button"
-          onClick={() => setScannerOpen((prev) => !prev)}
-          className="mainline-btn-primary inline-flex h-10 items-center justify-center gap-2 rounded-[12px] px-4 text-[14px] font-medium whitespace-nowrap shrink-0"
-        >
-          <Camera className="h-4 w-4" />
-          {scannerOpen ? 'Close QR scanner' : 'Scan customer QR'}
-        </button>
       </div>
+
+      {/* Staff Shift Attendance & Own Turnstile QR Pass (Front Desk & Trainer) */}
+      {showStaffShift && onStaffShiftAction && (
+        <section className="mainline-surface rounded-[16px] p-5 sm:p-6">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-center">
+            <div className="md:col-span-8 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-[18px] font-semibold tracking-[-0.025em] text-black flex items-center gap-2">
+                    <Clock className="h-4 w-4 text-[#2667FF]" />
+                    My shift attendance
+                  </h2>
+                  <p className="text-[12px] text-[#737373] mt-0.5">
+                    {actorName} · {actorRole === 'front_desk' ? 'Front Desk' : 'Trainer'} · {deskBranchName}
+                  </p>
+                </div>
+                <span
+                  className={`text-[12px] font-semibold ${
+                    activeShift?.status === 'Working'
+                      ? 'text-[#16A34A]'
+                      : activeShift?.status === 'On Break'
+                        ? 'text-[#D97706]'
+                        : 'text-[#737373]'
+                  }`}
+                >
+                  {activeShift?.status === 'Working'
+                    ? 'On shift'
+                    : activeShift?.status === 'On Break'
+                      ? 'On break'
+                      : 'Clocked out'}
+                </span>
+              </div>
+
+              {shiftFeedback && (
+                <div
+                  role={shiftFeedback.tone === 'error' ? 'alert' : 'status'}
+                  className={`rounded-[10px] px-3.5 py-2.5 text-[13px] font-medium ${
+                    shiftFeedback.tone === 'error'
+                      ? 'bg-red-50 text-[#DC2626]'
+                      : 'bg-emerald-50 text-[#16A34A]'
+                  }`}
+                >
+                  {shiftFeedback.message}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                {!activeShift && (
+                  <button
+                    type="button"
+                    disabled={shiftBusy !== null}
+                    onClick={() => void triggerShiftAction('check_in')}
+                    className="mainline-btn-primary inline-flex h-10 items-center gap-1.5 rounded-[12px] px-4 text-[13px] font-medium disabled:opacity-60"
+                  >
+                    {shiftBusy === 'check_in' ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <LogIn className="h-4 w-4" />
+                    )}
+                    {shiftBusy === 'check_in' ? 'Checking in...' : 'Check In'}
+                  </button>
+                )}
+
+                {activeShift?.status === 'Working' && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={shiftBusy !== null}
+                      onClick={() => void triggerShiftAction('break_start')}
+                      className="mainline-btn-outline inline-flex h-10 items-center gap-1.5 rounded-[12px] px-4 text-[13px] font-medium disabled:opacity-60"
+                    >
+                      {shiftBusy === 'break_start' ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Coffee className="h-4 w-4 text-[#D97706]" />
+                      )}
+                      {shiftBusy === 'break_start' ? 'Starting break...' : 'Take Break'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={shiftBusy !== null}
+                      onClick={() => void triggerShiftAction('check_out')}
+                      className="h-10 inline-flex items-center gap-1.5 rounded-[12px] bg-[#18181B] px-4 text-[13px] font-medium text-white hover:bg-black disabled:opacity-60"
+                    >
+                      {shiftBusy === 'check_out' ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <LogOut className="h-4 w-4" />
+                      )}
+                      {shiftBusy === 'check_out' ? 'Checking out...' : 'Check Out'}
+                    </button>
+                  </>
+                )}
+
+                {activeShift?.status === 'On Break' && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={shiftBusy !== null}
+                      onClick={() => void triggerShiftAction('break_end')}
+                      className="mainline-btn-primary inline-flex h-10 items-center gap-1.5 rounded-[12px] px-4 text-[13px] font-medium disabled:opacity-60"
+                    >
+                      {shiftBusy === 'break_end' ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Play className="h-4 w-4" />
+                      )}
+                      {shiftBusy === 'break_end' ? 'Resuming...' : 'Break Out'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={shiftBusy !== null}
+                      onClick={() => void triggerShiftAction('check_out')}
+                      className="h-10 inline-flex items-center gap-1.5 rounded-[12px] bg-[#18181B] px-4 text-[13px] font-medium text-white hover:bg-black disabled:opacity-60"
+                    >
+                      {shiftBusy === 'check_out' ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <LogOut className="h-4 w-4" />
+                      )}
+                      {shiftBusy === 'check_out' ? 'Checking out...' : 'Check Out'}
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {todayShifts.length > 0 && (
+                <div className="rounded-[12px] border border-black/[0.08] bg-[#FAFAFA] p-3 space-y-2 max-h-[160px] overflow-y-auto">
+                  <p className="text-[11px] font-semibold text-[#737373] uppercase tracking-wider">
+                    Today&apos;s shift log ({todayIst})
+                  </p>
+                  <div className="divide-y divide-black/[0.06] text-[12px] tabular-nums">
+                    {todayShifts.map((s) => {
+                      const breaks = parseShiftBreaks(s.breaksJson);
+                      const breakMins = computeBreakMinutes(breaks, s.checkOutAt ?? undefined);
+                      return (
+                        <div key={s.id} className="flex flex-wrap items-center justify-between gap-2 py-1.5">
+                          <span className="text-[#24292F]">
+                            In <strong className="text-black">{formatIstClock(s.checkInAt)}</strong>
+                            {' · '}Out{' '}
+                            <strong className="text-black">
+                              {s.checkOutAt ? formatIstClock(s.checkOutAt) : 'Active'}
+                            </strong>
+                          </span>
+                          <span className="text-[#737373]">
+                            {breaks.length} break{breaks.length === 1 ? '' : 's'}
+                            {breakMins > 0 ? ` (${breakMins} min)` : ''} · {s.status}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="md:col-span-4 flex flex-col items-center justify-center rounded-[14px] border border-black/[0.08] bg-[#FAFAFA] p-4 text-center">
+              <QrPass value={staffQrToken} size={136} label={`${actorName} entry pass`} />
+              <p className="text-[12px] font-semibold text-black mt-2">Staff entry QR pass</p>
+              <p className="text-[11px] text-[#737373] mt-0.5">
+                Scan at turnstile for gym entry
+              </p>
+            </div>
+          </div>
+        </section>
+      )}
 
       {feedback && (
         <div
@@ -1098,7 +1368,7 @@ export function PortalCheckInView({
                 Staff override required for {blockedMember.fullName} ({blockedMember.status})
               </p>
               <p className="text-[12px] text-[#737373]">
-                SRS Rule 2: Expired or frozen check-ins require a logged override reason.
+                Expired or frozen check-ins require a logged override reason.
               </p>
             </div>
             <button
@@ -1130,47 +1400,32 @@ export function PortalCheckInView({
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Scanner & Member Lookup */}
+        {/* Manual Member Lookup */}
         <section className="lg:col-span-7 mainline-surface rounded-[16px] p-5 sm:p-6">
           <div className="flex items-center justify-between gap-3 mb-4">
             <h2 className="font-display text-[18px] font-semibold tracking-[-0.025em] text-black">
-              Scan QR pass or search member
+              Member floor lookup
             </h2>
             <span className="text-[12px] text-[#737373] tabular-nums">
               {filteredMembers.length} club members
             </span>
           </div>
 
-          {scannerOpen && (
-            <QrScannerPanel
-              deskBranchName={deskBranchName}
-              onScan={handleDecodedQr}
-              onClose={() => setScannerOpen(false)}
-            />
-          )}
-
-          <form onSubmit={handleSearchSubmit} className="flex flex-col sm:flex-row gap-2 mb-4">
-            <div className="relative flex-1">
-              <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#737373]" />
+          <form onSubmit={handleSearchSubmit} className="mb-4">
+            <div className="flex h-11 w-full items-center gap-2 rounded-[12px] border border-black/15 bg-white px-3.5 focus-within:border-[#2667FF]">
+              <Search className="h-4 w-4 text-[#737373] shrink-0" />
               <input
                 type="search"
-                aria-label="Scan QR token or search member"
+                aria-label="Search member"
                 value={scanQuery}
                 onChange={(e) => setScanQuery(e.target.value)}
-                placeholder="Scan QR token (INDUSFIT:IFC-1001:BLR-KOR) & press Enter, or search name..."
-                className="w-full h-11 rounded-[12px] border border-black/15 bg-white pl-10 pr-3.5 text-[14px] text-black placeholder:text-[#737373] focus:border-[#2667FF] focus:outline-none"
+                placeholder="Search by member name, code (IFC-1001), or phone..."
+                className="w-full h-full bg-transparent text-[14px] text-black placeholder:text-[#737373] focus:outline-none"
               />
             </div>
-            <button
-              type="submit"
-              className="mainline-btn-outline inline-flex h-11 items-center justify-center gap-1.5 rounded-[12px] px-4 text-[13px] font-medium whitespace-nowrap shrink-0"
-            >
-              <QrCode className="h-4 w-4 text-[#2667FF]" />
-              Verify &amp; check in
-            </button>
           </form>
 
-          <div className="divide-y divide-black/[0.06]">
+          <div className="divide-y divide-black/[0.06] max-h-[420px] overflow-y-auto pr-1">
             {filteredMembers.map((member) => {
               const dues = duesByMember.get(member.id) ?? 0;
               const isInside = liveInside.some((a) => a.memberId === member.id);
@@ -1206,7 +1461,7 @@ export function PortalCheckInView({
                       {isVisiting ? (
                         <span className="font-medium text-[#0550AE]">
                           {' '}
-                          · Visiting {deskBranchName} (same-day PT enabled)
+                          · Visiting {deskBranchName}
                         </span>
                       ) : null}
                       {' '}· {member.planName}
@@ -1217,8 +1472,8 @@ export function PortalCheckInView({
                   <button
                     type="button"
                     disabled={busyId === member.id || isInside}
-                    onClick={() => void attemptCheckIn(member, 'QR')}
-                    className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-[12px] px-3.5 text-[13px] font-medium whitespace-nowrap shrink-0 ${
+                    onClick={() => void attemptCheckIn(member, 'Manual')}
+                    className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-[10px] px-3.5 text-[13px] font-medium whitespace-nowrap shrink-0 ${
                       isInside
                         ? 'bg-[#F4F4F5] text-[#737373] cursor-default'
                         : member.status === 'Active'
@@ -1231,7 +1486,7 @@ export function PortalCheckInView({
                       ? 'Already on floor'
                       : busyId === member.id
                         ? 'Checking in...'
-                        : 'QR Check-in'}
+                        : 'Check in'}
                   </button>
                 </div>
               );
@@ -1253,10 +1508,10 @@ export function PortalCheckInView({
 
             {liveInside.length === 0 ? (
               <p className="text-[13px] text-[#737373] py-4">
-                No members currently checked in. Scan a QR pass to record entry.
+                No members currently checked in.
               </p>
             ) : (
-              <div className="divide-y divide-black/[0.06]">
+              <div className="divide-y divide-black/[0.06] max-h-[380px] overflow-y-auto pr-1">
                 {liveInside.map((rec) => {
                   const checkedInAt = branchById.get(rec.branchId)?.name ?? 'Studio';
                   const homeBranchId = memberHomeBranchById.get(rec.memberId);

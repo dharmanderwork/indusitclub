@@ -582,7 +582,12 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
     'update_website_cms',
     'update_user_role',
     'onboard_trainer',
+    'update_trainer',
+    'delete_trainer',
     'set_trainer_active',
+    'update_trainer_salary',
+    'record_salary_payment',
+    'staff_shift_action',
     'create_tenant',
     'toggle_tenant_status',
     'toggle_tenant_module',
@@ -617,7 +622,12 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
     'update_website_cms',
     'update_user_role',
     'onboard_trainer',
+    'update_trainer',
+    'delete_trainer',
     'set_trainer_active',
+    'update_trainer_salary',
+    'record_salary_payment',
+    'staff_shift_action',
     'save_assessment_draft',
     'submit_assessment',
     'review_parq_assessment',
@@ -640,7 +650,12 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
     'log_pt_session',
     'update_pt_status',
     'onboard_trainer',
+    'update_trainer',
+    'delete_trainer',
     'set_trainer_active',
+    'update_trainer_salary',
+    'record_salary_payment',
+    'staff_shift_action',
     'save_assessment_draft',
     'submit_assessment',
     'review_parq_assessment',
@@ -661,6 +676,7 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
     'schedule_pt_session',
     'update_pt_status',
     'onboard_trainer',
+    'staff_shift_action',
   ]),
   trainer: new Set([
     'check_in',
@@ -668,6 +684,7 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
     'update_body_stats',
     'log_pt_session',
     'update_pt_status',
+    'staff_shift_action',
     'save_assessment_draft',
     'submit_assessment',
     'review_parq_assessment',
@@ -679,6 +696,7 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
     'check_out',
     'schedule_pt_session',
     'update_pt_status',
+    'staff_shift_action',
     'save_assessment_draft',
     'submit_assessment',
     'review_parq_assessment',
@@ -1282,3 +1300,179 @@ export function resolveBodyStatsDisplay(params: {
   return { hasStats: true, weightKg, bodyFatPct, label: parts.join(' · ') };
 }
 
+export const WEEKDAY_CODES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
+export type WeekdayCode = (typeof WEEKDAY_CODES)[number];
+
+export function formatTrainerAvailability(params: {
+  days: string[];
+  startTime: string;
+  endTime: string;
+  hasSplit?: boolean;
+  splitStart?: string;
+  splitEnd?: string;
+}): string {
+  const ordered = WEEKDAY_CODES.filter((d) => params.days.includes(d));
+  const activeDays = ordered.length > 0 ? ordered : (['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as WeekdayCode[]);
+
+  let dayLabel: string;
+  if (activeDays.length === 7) {
+    dayLabel = 'Daily';
+  } else if (
+    activeDays.length === 6 &&
+    activeDays[0] === 'Mon' &&
+    activeDays[5] === 'Sat'
+  ) {
+    dayLabel = 'Mon–Sat';
+  } else if (
+    activeDays.length === 5 &&
+    activeDays[0] === 'Mon' &&
+    activeDays[4] === 'Fri'
+  ) {
+    dayLabel = 'Mon–Fri';
+  } else {
+    dayLabel = activeDays.join(', ');
+  }
+
+  const start = params.startTime.trim() || '06:00';
+  const end = params.endTime.trim() || '11:00';
+  const splitValid =
+    Boolean(params.hasSplit) &&
+    Boolean(params.splitStart?.trim()) &&
+    Boolean(params.splitEnd?.trim());
+  const timeLabel = splitValid
+    ? `${start}–${end} & ${params.splitStart!.trim()}–${params.splitEnd!.trim()}`
+    : `${start}–${end}`;
+
+  return `${dayLabel} · ${timeLabel}`;
+}
+
+export function parseTrainerAvailability(raw: string): {
+  days: WeekdayCode[];
+  startTime: string;
+  endTime: string;
+  hasSplit: boolean;
+  splitStart: string;
+  splitEnd: string;
+} {
+  const text = (raw || '').trim();
+  const defaults = {
+    days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as WeekdayCode[],
+    startTime: '06:00',
+    endTime: '11:00',
+    hasSplit: false,
+    splitStart: '17:00',
+    splitEnd: '21:00',
+  };
+  if (!text) return defaults;
+
+  const [dayPartRaw, timePartRaw = ''] = text.split('·').map((s) => s.trim());
+  let days: WeekdayCode[] = [];
+  const lowerDay = dayPartRaw.toLowerCase();
+  if (lowerDay.includes('daily') || lowerDay.includes('mon–sun') || lowerDay.includes('mon-sun')) {
+    days = [...WEEKDAY_CODES];
+  } else if (lowerDay.includes('mon–sat') || lowerDay.includes('mon-sat')) {
+    days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  } else if (lowerDay.includes('mon–fri') || lowerDay.includes('mon-fri')) {
+    days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
+  } else {
+    days = WEEKDAY_CODES.filter((code) => lowerDay.includes(code.toLowerCase()));
+  }
+  if (days.length === 0) days = [...defaults.days];
+
+  const rangeMatches = [...timePartRaw.matchAll(/(\d{1,2}:\d{2})\s*[–-]\s*(\d{1,2}:\d{2})/g)];
+  const padTime = (t: string) => {
+    const [h, m] = t.split(':');
+    return `${h.padStart(2, '0')}:${m.padStart(2, '0')}`;
+  };
+
+  if (rangeMatches.length >= 2) {
+    return {
+      days,
+      startTime: padTime(rangeMatches[0][1]),
+      endTime: padTime(rangeMatches[0][2]),
+      hasSplit: true,
+      splitStart: padTime(rangeMatches[1][1]),
+      splitEnd: padTime(rangeMatches[1][2]),
+    };
+  }
+  if (rangeMatches.length === 1) {
+    return {
+      days,
+      startTime: padTime(rangeMatches[0][1]),
+      endTime: padTime(rangeMatches[0][2]),
+      hasSplit: false,
+      splitStart: '17:00',
+      splitEnd: '21:00',
+    };
+  }
+  return { ...defaults, days };
+}
+
+export function getMembersExpiringWithinDays<T extends { status: string; endDate: string }>(
+  members: T[],
+  todayKey: string,
+  days = 5,
+): Array<T & { daysLeft: number }> {
+  const baseMs = Date.parse(`${todayKey}T00:00:00.000Z`);
+  if (Number.isNaN(baseMs)) return [];
+  const results: Array<T & { daysLeft: number }> = [];
+  for (const m of members) {
+    if (m.status !== 'Active') continue;
+    const endKey = (m.endDate || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(endKey)) continue;
+    const endMs = Date.parse(`${endKey}T00:00:00.000Z`);
+    if (Number.isNaN(endMs)) continue;
+    const daysLeft = Math.round((endMs - baseMs) / 86400000);
+    if (daysLeft >= 0 && daysLeft <= days) {
+      results.push({ ...m, daysLeft });
+    }
+  }
+  return results.sort((a, b) => a.daysLeft - b.daysLeft);
+}
+
+export function canDeleteTrainerRole(role: UserRole): boolean {
+  return role === 'super_admin' || role === 'gym_owner' || role === 'branch_manager';
+}
+
+export function parseShiftBreaks(breaksJson: string): Array<{ startAt: string; endAt: string | null }> {
+  if (!breaksJson) return [];
+  try {
+    const parsed = JSON.parse(breaksJson);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item) => item && typeof item.startAt === 'string')
+      .map((item) => ({
+        startAt: String(item.startAt),
+        endAt: typeof item.endAt === 'string' ? item.endAt : null,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export function computeBreakMinutes(
+  breaks: Array<{ startAt: string; endAt: string | null }>,
+  nowIso?: string,
+): number {
+  const fallbackMs = nowIso ? Date.parse(nowIso) : Date.now();
+  let totalMs = 0;
+  for (const b of breaks) {
+    const startMs = Date.parse(b.startAt);
+    const endMs = b.endAt ? Date.parse(b.endAt) : fallbackMs;
+    if (!Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs > startMs) {
+      totalMs += endMs - startMs;
+    }
+  }
+  return Math.floor(totalMs / 60000);
+}
+
+export function buildStaffQrToken(staffRole: string, staffEmail: string, branchCode: string): string {
+  const cleanRole = staffRole.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 6) || 'STAFF';
+  const cleanId = (staffEmail || 'staff')
+    .split('@')[0]
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .toUpperCase()
+    .slice(0, 12) || 'USER';
+  const cleanBranch = (branchCode || 'MAIN').replace(/[^a-zA-Z0-9-]/g, '').toUpperCase().slice(0, 10);
+  return `INDUSFIT:STAFF-${cleanRole}-${cleanId}:${cleanBranch}`;
+}

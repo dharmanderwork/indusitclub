@@ -2,16 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyPaymentOrRefund,
+  buildStaffQrToken,
   calculateGstInvoice,
   calculateMembershipEndDate,
   canApprovePendingMember,
   canAssignTargetRole,
   canCancelWithNotice,
+  canDeleteTrainerRole,
   canFillAssessmentForm,
   canPerformAction,
   canResetMemberPassword,
   canSchedulePtSessionForPair,
   computeAgeFromDob,
+  computeBreakMinutes,
   computeLiveTrainerStats,
   computeWorkoutDurationMinutes,
   deductPtSession,
@@ -21,6 +24,8 @@ import {
   formatDurationMinutes,
   formatInr,
   formatInvoiceNumber,
+  formatTrainerAvailability,
+  getMembersExpiringWithinDays,
   getMemberTypeLabel,
   getOngoingPtPurchase,
   getSameDayVisitingBranchId,
@@ -32,6 +37,8 @@ import {
   isPtMember,
   isSectionAllowedForRole,
   isWebsiteSignupMember,
+  parseShiftBreaks,
+  parseTrainerAvailability,
   resolveBodyStatsDisplay,
   resolveMemberByQrOrQuery,
   resolveMemberRegistrationStatus,
@@ -733,4 +740,83 @@ test('consultation module toggle, PT member tracking, assessment edit RBAC, walk
   );
 });
 
+test('trainer schedule format/parse, 5-day expiry, salary/delete RBAC, and staff shift helpers', () => {
+  // Availability format + round-trip parse (single & split shift)
+  const single = formatTrainerAvailability({
+    days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+    startTime: '06:00',
+    endTime: '14:00',
+  });
+  assert.equal(single, 'Mon–Sat · 06:00–14:00');
+  const parsedSingle = parseTrainerAvailability(single);
+  assert.deepEqual(parsedSingle.days, ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
+  assert.equal(parsedSingle.startTime, '06:00');
+  assert.equal(parsedSingle.endTime, '14:00');
+  assert.equal(parsedSingle.hasSplit, false);
 
+  const split = formatTrainerAvailability({
+    days: ['Mon', 'Wed', 'Fri'],
+    startTime: '06:30',
+    endTime: '11:00',
+    hasSplit: true,
+    splitStart: '17:00',
+    splitEnd: '21:30',
+  });
+  assert.equal(split, 'Mon, Wed, Fri · 06:30–11:00 & 17:00–21:30');
+  const parsedSplit = parseTrainerAvailability(split);
+  assert.deepEqual(parsedSplit.days, ['Mon', 'Wed', 'Fri']);
+  assert.equal(parsedSplit.hasSplit, true);
+  assert.equal(parsedSplit.splitStart, '17:00');
+  assert.equal(parsedSplit.splitEnd, '21:30');
+
+  // Expiring within 5 days (IST key)
+  const sampleMembers = [
+    { id: 1, status: 'Active', endDate: '2026-12-25' }, // 0 days
+    { id: 2, status: 'Active', endDate: '2026-12-30' }, // 5 days
+    { id: 3, status: 'Active', endDate: '2026-12-31' }, // 6 days (excluded)
+    { id: 4, status: 'Active', endDate: '2026-12-24' }, // past (excluded)
+    { id: 5, status: 'Expired', endDate: '2026-12-26' }, // not Active (excluded)
+    { id: 6, status: 'Active', endDate: '2026-12-27' }, // 2 days
+  ];
+  const expiring = getMembersExpiringWithinDays(sampleMembers, '2026-12-25', 5);
+  assert.deepEqual(
+    expiring.map((m) => [m.id, m.daysLeft]),
+    [
+      [1, 0],
+      [6, 2],
+      [2, 5],
+    ],
+  );
+
+  // Trainer delete & salary RBAC
+  for (const allowed of ['super_admin', 'gym_owner', 'branch_manager'] as const) {
+    assert.equal(canDeleteTrainerRole(allowed), true);
+    assert.equal(canPerformAction(allowed, 'update_trainer'), true);
+    assert.equal(canPerformAction(allowed, 'delete_trainer'), true);
+    assert.equal(canPerformAction(allowed, 'update_trainer_salary'), true);
+    assert.equal(canPerformAction(allowed, 'record_salary_payment'), true);
+    assert.equal(canPerformAction(allowed, 'staff_shift_action'), true);
+  }
+  assert.equal(canDeleteTrainerRole('front_desk'), false);
+  assert.equal(canPerformAction('front_desk', 'delete_trainer'), false);
+  assert.equal(canPerformAction('front_desk', 'update_trainer_salary'), false);
+  assert.equal(canPerformAction('front_desk', 'record_salary_payment'), false);
+  assert.equal(canPerformAction('front_desk', 'staff_shift_action'), true);
+  assert.equal(canPerformAction('trainer', 'staff_shift_action'), true);
+  assert.equal(canPerformAction('member', 'staff_shift_action'), false);
+
+  // Shift breaks & duration
+  const breaks = parseShiftBreaks(
+    JSON.stringify([
+      { startAt: '2026-12-25T05:00:00.000Z', endAt: '2026-12-25T05:15:00.000Z' },
+      { startAt: '2026-12-25T07:00:00.000Z', endAt: null },
+    ]),
+  );
+  assert.equal(breaks.length, 2);
+  assert.equal(computeBreakMinutes(breaks, '2026-12-25T07:20:00.000Z'), 35);
+  assert.deepEqual(parseShiftBreaks('invalid-json'), []);
+
+  // Staff QR token format
+  const token = buildStaffQrToken('front_desk', 'desk.kor@indusfitclub.com', 'BLR-KOR');
+  assert.equal(token, 'INDUSFIT:STAFF-FRONTD-DESKKOR:BLR-KOR');
+});

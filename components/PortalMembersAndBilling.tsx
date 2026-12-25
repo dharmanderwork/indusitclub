@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Download,
   FileText,
+  Loader2,
   Plus,
   Printer,
   Search,
@@ -1197,6 +1198,7 @@ interface BillingViewProps {
   tenant: TenantRecord;
   invoices: InvoiceRecord[];
   payments: PaymentRecord[];
+  members?: MemberRecord[];
   canApproveHighRefund: boolean;
   canViewRevenue?: boolean;
   isMemberView?: boolean;
@@ -1215,6 +1217,7 @@ export function PortalBillingView({
   tenant,
   invoices,
   payments,
+  members = [],
   canApproveHighRefund,
   canViewRevenue = true,
   isMemberView = false,
@@ -1222,6 +1225,7 @@ export function PortalBillingView({
   memberHomeBranchName,
   onRecordPayment,
 }: BillingViewProps) {
+  const [sectionTab, setSectionTab] = useState<'invoices' | 'ledger'>('invoices');
   const [filter, setFilter] = useState<'All' | 'Due' | 'Paid' | 'Refunded'>('All');
   const [receiptInvoice, setReceiptInvoice] = useState<InvoiceRecord | null>(null);
   const [ledgerInvoice, setLedgerInvoice] = useState<InvoiceRecord | null>(null);
@@ -1230,35 +1234,87 @@ export function PortalBillingView({
   const [paymentMode, setPaymentMode] = useState('UPI');
   const [reason, setReason] = useState('');
   const [ledgerError, setLedgerError] = useState('');
+  const [ledgerBusy, setLedgerBusy] = useState(false);
+  const [billingNotice, setBillingNotice] = useState('');
 
   const totalBilled = invoices.reduce((s, i) => s + i.totalInr, 0);
   const totalPaid = invoices.reduce((s, i) => s + i.paidInr, 0);
   const totalDue = invoices.reduce((s, i) => s + i.balanceDueInr, 0);
   const totalGst = invoices.reduce((s, i) => s + i.gstAmountInr, 0);
 
+  const memberNameById = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const m of members) map.set(m.id, m.fullName);
+    for (const inv of invoices) {
+      if (!map.has(inv.memberId) && inv.memberName) {
+        map.set(inv.memberId, inv.memberName);
+      }
+    }
+    return map;
+  }, [members, invoices]);
+
+  const invoiceById = useMemo(
+    () => new Map(invoices.map((inv) => [inv.id, inv])),
+    [invoices],
+  );
+
+  const refundedAmountByInvoiceId = useMemo(() => {
+    const map = new Map<number, number>();
+    for (const p of payments) {
+      if (p.type === 'Refund') {
+        map.set(p.invoiceId, (map.get(p.invoiceId) ?? 0) + p.amountInr);
+      }
+    }
+    return map;
+  }, [payments]);
+
+  const isRefundedInvoice = (inv: InvoiceRecord) =>
+    inv.status === 'Refunded' || refundedAmountByInvoiceId.has(inv.id);
+
+  const filterCounts = useMemo(
+    () => ({
+      All: invoices.length,
+      Due: invoices.filter((i) => i.balanceDueInr > 0).length,
+      Paid: invoices.filter((i) => i.status === 'Paid').length,
+      Refunded: invoices.filter(
+        (i) => i.status === 'Refunded' || refundedAmountByInvoiceId.has(i.id),
+      ).length,
+    }),
+    [invoices, refundedAmountByInvoiceId],
+  );
+
   const visibleInvoices = invoices.filter((inv) => {
     if (filter === 'Due') return inv.balanceDueInr > 0;
     if (filter === 'Paid') return inv.status === 'Paid';
-    if (filter === 'Refunded') return inv.status === 'Refunded';
+    if (filter === 'Refunded') return isRefundedInvoice(inv);
     return true;
   });
 
   async function submitLedger(e: React.FormEvent) {
     e.preventDefault();
-    if (!ledgerInvoice) return;
+    if (!ledgerInvoice || ledgerBusy) return;
     setLedgerError('');
-    const res = await onRecordPayment({
-      invoiceId: ledgerInvoice.id,
-      amountInr,
-      paymentMode,
-      type: entryType,
-      reason,
-    });
-    if (!res.ok) {
-      setLedgerError(res.error ?? 'Could not record transaction.');
-    } else {
-      setLedgerInvoice(null);
-      setReason('');
+    setLedgerBusy(true);
+    try {
+      const res = await onRecordPayment({
+        invoiceId: ledgerInvoice.id,
+        amountInr,
+        paymentMode,
+        type: entryType,
+        reason: reason.trim() || `${entryType} recorded`,
+      });
+      if (!res.ok) {
+        setLedgerError(res.error ?? 'Could not record transaction.');
+      } else {
+        const label = `${entryType} of ${formatInr(amountInr)} recorded for ${ledgerInvoice.memberName} (${ledgerInvoice.invoiceNumber}).`;
+        setBillingNotice(label);
+        setLedgerInvoice(null);
+        setReason('');
+      }
+    } catch {
+      setLedgerError('Could not record transaction. Please try again.');
+    } finally {
+      setLedgerBusy(false);
     }
   }
 
@@ -1310,141 +1366,237 @@ export function PortalBillingView({
         </div>
       )}
 
-      <div className="inline-flex items-center gap-1 rounded-[12px] bg-[#F4F4F5] p-1">
-        {(['All', 'Due', 'Paid', 'Refunded'] as const).map((tab) => (
+      {billingNotice && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-3 rounded-[12px] bg-emerald-50 px-4 py-3 text-[13px] font-medium text-[#16A34A]"
+        >
+          <span className="inline-flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            {billingNotice}
+          </span>
           <button
-            key={tab}
             type="button"
-            onClick={() => setFilter(tab)}
-            className={`rounded-[8px] px-3 py-1.5 text-[13px] font-medium transition-colors duration-150 ${
-              filter === tab ? 'bg-white text-black shadow-xs' : 'text-[#737373] hover:text-black'
+            onClick={() => setBillingNotice('')}
+            className="text-[12px] hover:underline shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Top-level Billing tabs: Invoices vs Ledger Logs */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex items-center gap-1 rounded-[12px] bg-[#F4F4F5] p-1">
+          <button
+            type="button"
+            onClick={() => setSectionTab('invoices')}
+            className={`rounded-[8px] px-3.5 py-1.5 text-[13px] font-medium transition-colors duration-150 ${
+              sectionTab === 'invoices' ? 'bg-white text-black shadow-xs' : 'text-[#737373] hover:text-black'
             }`}
           >
-            {tab === 'Due' ? 'Overdue & Partial' : tab}
+            Invoices ({invoices.length})
           </button>
-        ))}
-      </div>
-
-      <div className="mainline-surface rounded-[16px] overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-black/[0.08] text-[12px] font-medium text-[#737373]">
-                <th className="py-3 px-4">Invoice #</th>
-                <th className="py-3 px-4">Member &amp; Description</th>
-                <th className="py-3 px-4 text-right">Paid</th>
-                <th className="py-3 px-4 text-right">Due</th>
-                <th className="py-3 px-4">Status</th>
-                <th className="py-3 px-4 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-black/[0.06] text-[13px] tabular-nums">
-              {visibleInvoices.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="py-8 px-4 text-center text-[13px] text-[#737373]">
-                    No invoices found for this filter.
-                  </td>
-                </tr>
-              ) : (
-                visibleInvoices.map((inv) => (
-                  <tr key={inv.id} className="hover:bg-[#FAFAFA]">
-                    <td className="py-3.5 px-4 font-mono text-[12px] text-black">
-                      {inv.invoiceNumber}
-                    </td>
-                    <td className="py-3.5 px-4">
-                      <p className="font-medium text-black">{inv.memberName}</p>
-                      <p className="text-[12px] text-[#737373]">
-                        {inv.description} · Total {formatInr(inv.totalInr)}
-                      </p>
-                    </td>
-                    <td className="py-3.5 px-4 text-right font-medium text-[#16A34A]">
-                      {formatInr(inv.paidInr)}
-                    </td>
-                    <td className="py-3.5 px-4 text-right font-medium text-[#D97706]">
-                      {formatInr(inv.balanceDueInr)}
-                    </td>
-                    <td className="py-3.5 px-4">
-                      <span
-                        className={`font-medium ${
-                          inv.status === 'Paid'
-                            ? 'text-[#16A34A]'
-                            : inv.status === 'Partial'
-                              ? 'text-[#D97706]'
-                              : 'text-[#DC2626]'
-                        }`}
-                      >
-                        {inv.status}
-                      </span>
-                    </td>
-                    <td className="py-3.5 px-4 text-right">
-                      <div className="inline-flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setReceiptInvoice(inv)}
-                          className="mainline-btn-outline inline-flex h-8 items-center gap-1 rounded-[8px] px-2.5 text-[12px] font-medium whitespace-nowrap"
-                        >
-                          <FileText className="h-3.5 w-3.5" />
-                          GST Receipt
-                        </button>
-                        {!isMemberView && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setLedgerInvoice(inv);
-                              setEntryType(inv.balanceDueInr > 0 ? 'Payment' : 'Refund');
-                              setAmountInr(inv.balanceDueInr > 0 ? inv.balanceDueInr : 1000);
-                              setLedgerError('');
-                            }}
-                            className="mainline-btn-primary inline-flex h-8 items-center rounded-[8px] px-2.5 text-[12px] font-medium whitespace-nowrap"
-                          >
-                            {inv.balanceDueInr > 0 ? 'Collect' : 'Refund'}
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+          <button
+            type="button"
+            onClick={() => setSectionTab('ledger')}
+            className={`rounded-[8px] px-3.5 py-1.5 text-[13px] font-medium transition-colors duration-150 ${
+              sectionTab === 'ledger' ? 'bg-white text-black shadow-xs' : 'text-[#737373] hover:text-black'
+            }`}
+          >
+            {isMemberView ? `Payment history (${payments.length})` : `Ledger logs (${payments.length})`}
+          </button>
         </div>
-      </div>
 
-      {/* Immutable Ledger */}
-      <section className="mainline-surface rounded-[16px] p-5 sm:p-6">
-        <h2 className="font-display text-[18px] font-semibold tracking-[-0.025em] text-black mb-3">
-          {isMemberView ? 'My payment history' : 'Immutable payment & refund ledger'}
-        </h2>
-        {payments.length === 0 ? (
-          <p className="text-[13px] text-[#737373] py-3">No payments recorded yet.</p>
-        ) : (
-          <div className="divide-y divide-black/[0.06] text-[13px] tabular-nums">
-            {payments.slice(0, 10).map((p) => (
-              <div key={p.id} className="flex items-center justify-between gap-3 py-3">
-                <div className="min-w-0">
-                  <p className="font-medium text-black">
-                    {p.type} · {p.paymentMode}{' '}
-                    <span className="font-mono text-[11px] text-[#737373]">{p.referenceNo}</span>
-                  </p>
-                  <p className="text-[12px] text-[#737373] truncate">
-                    {p.reason} · Approved by {p.approvedBy}
-                  </p>
-                </div>
-                <span
-                  className={`font-mono font-semibold shrink-0 ${
-                    p.type === 'Refund' ? 'text-[#DC2626]' : 'text-[#16A34A]'
-                  }`}
-                >
-                  {p.type === 'Refund' ? '-' : '+'}
-                  {formatInr(p.amountInr)}
-                </span>
-              </div>
+        {sectionTab === 'invoices' && (
+          <div className="inline-flex flex-wrap items-center gap-1 rounded-[12px] bg-[#F4F4F5] p-1">
+            {(['All', 'Due', 'Paid', 'Refunded'] as const).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => setFilter(tab)}
+                className={`rounded-[8px] px-3 py-1.5 text-[13px] font-medium transition-colors duration-150 tabular-nums ${
+                  filter === tab ? 'bg-white text-black shadow-xs' : 'text-[#737373] hover:text-black'
+                }`}
+              >
+                {tab === 'Due' ? 'Overdue & Partial' : tab} ({filterCounts[tab]})
+              </button>
             ))}
           </div>
         )}
-      </section>
+      </div>
 
-      {/* Collect / Refund Modal (Staff Only) */}
+      {sectionTab === 'invoices' ? (
+        <div className="mainline-surface rounded-[16px] overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-black/[0.08] text-[12px] font-medium text-[#737373]">
+                  <th className="py-3 px-4">Invoice #</th>
+                  <th className="py-3 px-4">Member &amp; Description</th>
+                  <th className="py-3 px-4 text-right">Paid</th>
+                  <th className="py-3 px-4 text-right">Due</th>
+                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-black/[0.06] text-[13px] tabular-nums">
+                {visibleInvoices.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-8 px-4 text-center text-[13px] text-[#737373]">
+                      No invoices found for this filter.
+                    </td>
+                  </tr>
+                ) : (
+                  visibleInvoices.map((inv) => {
+                    const refundedAmt = refundedAmountByInvoiceId.get(inv.id) ?? 0;
+                    const displayStatus =
+                      inv.status === 'Refunded'
+                        ? 'Refunded'
+                        : refundedAmt > 0
+                          ? `${inv.status} (Refunded ${formatInr(refundedAmt)})`
+                          : inv.status;
+                    return (
+                      <tr key={inv.id} className="hover:bg-[#FAFAFA]">
+                        <td className="py-3.5 px-4 font-mono text-[12px] text-black">
+                          {inv.invoiceNumber}
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <p className="font-medium text-black">{inv.memberName}</p>
+                          <p className="text-[12px] text-[#737373]">
+                            {inv.description} · Total {formatInr(inv.totalInr)}
+                          </p>
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-medium text-[#16A34A]">
+                          {formatInr(inv.paidInr)}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-medium text-[#D97706]">
+                          {formatInr(inv.balanceDueInr)}
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <span
+                            className={`font-medium ${
+                              inv.status === 'Refunded' || refundedAmt > 0
+                                ? 'text-[#DC2626]'
+                                : inv.status === 'Paid'
+                                  ? 'text-[#16A34A]'
+                                  : inv.status === 'Partial'
+                                    ? 'text-[#D97706]'
+                                    : 'text-[#DC2626]'
+                            }`}
+                          >
+                            {displayStatus}
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setReceiptInvoice(inv)}
+                              className="mainline-btn-outline inline-flex h-8 items-center gap-1 rounded-[8px] px-2.5 text-[12px] font-medium whitespace-nowrap"
+                            >
+                              <FileText className="h-3.5 w-3.5" />
+                              GST Receipt
+                            </button>
+                            {!isMemberView && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setLedgerInvoice(inv);
+                                  setEntryType(inv.balanceDueInr > 0 ? 'Payment' : 'Refund');
+                                  setAmountInr(
+                                    inv.balanceDueInr > 0
+                                      ? inv.balanceDueInr
+                                      : Math.min(1000, Math.max(1, inv.paidInr)),
+                                  );
+                                  setLedgerError('');
+                                }}
+                                className="mainline-btn-primary inline-flex h-8 items-center rounded-[8px] px-2.5 text-[12px] font-medium whitespace-nowrap"
+                              >
+                                {inv.balanceDueInr > 0 ? 'Collect' : 'Refund'}
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
+        <section className="mainline-surface rounded-[16px] overflow-hidden">
+          <div className="flex items-center justify-between px-5 py-4 border-b border-black/[0.08]">
+            <h2 className="font-display text-[18px] font-semibold tracking-[-0.025em] text-black">
+              {isMemberView ? 'My payment history' : 'Immutable payment & refund ledger'}
+            </h2>
+            <span className="text-[12px] text-[#737373] tabular-nums">
+              {payments.length} entries
+            </span>
+          </div>
+          {payments.length === 0 ? (
+            <p className="text-[13px] text-[#737373] p-6">No payments recorded yet.</p>
+          ) : (
+            <div className="max-h-[480px] overflow-y-auto overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead className="sticky top-0 bg-white z-10">
+                  <tr className="border-b border-black/[0.08] text-[12px] font-medium text-[#737373]">
+                    <th className="py-3 px-4">Member</th>
+                    <th className="py-3 px-4">Type &amp; Reference</th>
+                    <th className="py-3 px-4">Reason &amp; Approved By</th>
+                    <th className="py-3 px-4 text-right">Amount</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-black/[0.06] text-[13px] tabular-nums">
+                  {payments.map((p) => {
+                    const inv = invoiceById.get(p.invoiceId);
+                    const displayMemberName =
+                      memberNameById.get(p.memberId) ?? inv?.memberName ?? `Member #${p.memberId}`;
+                    return (
+                      <tr key={p.id} className="hover:bg-[#FAFAFA]">
+                        <td className="py-3 px-4">
+                          <p className="font-medium text-black">{displayMemberName}</p>
+                          {inv?.invoiceNumber && (
+                            <p className="font-mono text-[11px] text-[#737373]">
+                              {inv.invoiceNumber}
+                            </p>
+                          )}
+                        </td>
+                        <td className="py-3 px-4">
+                          <p className="font-medium text-black">
+                            {p.type} · {p.paymentMode}
+                          </p>
+                          <p className="font-mono text-[11px] text-[#737373]">{p.referenceNo}</p>
+                        </td>
+                        <td className="py-3 px-4">
+                          <p className="text-[#24292F]">{p.reason}</p>
+                          <p className="text-[11px] text-[#737373]">Approved by {p.approvedBy}</p>
+                        </td>
+                        <td
+                          className={`py-3 px-4 text-right font-mono font-semibold whitespace-nowrap ${
+                            p.type === 'Refund'
+                              ? 'text-[#DC2626]'
+                              : p.type === 'Waiver'
+                                ? 'text-[#2667FF]'
+                                : 'text-[#16A34A]'
+                          }`}
+                        >
+                          {p.type === 'Refund' ? '-' : '+'}
+                          {formatInr(p.amountInr)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Collect / Refund / Waiver Modal (Staff Only) */}
       {!isMemberView && ledgerInvoice && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
@@ -1463,9 +1615,10 @@ export function PortalBillingView({
               </div>
               <button
                 type="button"
+                disabled={ledgerBusy}
                 onClick={() => setLedgerInvoice(null)}
                 aria-label="Close ledger dialog"
-                className="flex h-9 w-9 items-center justify-center rounded-[10px] mainline-btn-outline"
+                className="flex h-9 w-9 items-center justify-center rounded-[10px] mainline-btn-outline disabled:opacity-50"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1477,8 +1630,9 @@ export function PortalBillingView({
                   <button
                     key={t}
                     type="button"
+                    disabled={ledgerBusy}
                     onClick={() => setEntryType(t)}
-                    className={`rounded-[8px] py-1.5 text-[12px] font-medium ${
+                    className={`rounded-[8px] py-1.5 text-[12px] font-medium disabled:opacity-50 ${
                       entryType === t ? 'bg-white text-black shadow-xs' : 'text-[#737373]'
                     }`}
                   >
@@ -1497,9 +1651,10 @@ export function PortalBillingView({
                     type="number"
                     min={1}
                     required
+                    disabled={ledgerBusy}
                     value={amountInr}
                     onChange={(e) => setAmountInr(Number(e.target.value))}
-                    className="w-full h-10 rounded-[10px] border border-black/15 px-3 text-[14px] tabular-nums"
+                    className="w-full h-10 rounded-[10px] border border-black/15 px-3 text-[14px] tabular-nums disabled:bg-[#F4F4F5]"
                   />
                 </div>
                 <div>
@@ -1508,9 +1663,10 @@ export function PortalBillingView({
                   </label>
                   <select
                     id="ledger-mode"
+                    disabled={ledgerBusy}
                     value={paymentMode}
                     onChange={(e) => setPaymentMode(e.target.value)}
-                    className="w-full h-10 rounded-[10px] border border-black/15 px-3 text-[14px] bg-white"
+                    className="w-full h-10 rounded-[10px] border border-black/15 px-3 text-[14px] bg-white disabled:bg-[#F4F4F5]"
                   >
                     {['UPI', 'Card', 'Cash', 'Bank Transfer', 'Cheque'].map((m) => (
                       <option key={m} value={m}>
@@ -1528,10 +1684,11 @@ export function PortalBillingView({
                 <input
                   id="ledger-reason"
                   required
+                  disabled={ledgerBusy}
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}
-                  placeholder="Installment 2 via UPI, or refund reason..."
-                  className="w-full h-10 rounded-[10px] border border-black/15 px-3 text-[14px]"
+                  placeholder="Installment 2 via UPI, refund reason, or waiver note..."
+                  className="w-full h-10 rounded-[10px] border border-black/15 px-3 text-[14px] disabled:bg-[#F4F4F5]"
                 />
               </div>
 
@@ -1550,16 +1707,19 @@ export function PortalBillingView({
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={ledgerBusy}
                   onClick={() => setLedgerInvoice(null)}
-                  className="mainline-btn-outline h-10 rounded-[12px] px-4 text-[13px] font-medium"
+                  className="mainline-btn-outline h-10 rounded-[12px] px-4 text-[13px] font-medium disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="mainline-btn-primary h-10 rounded-[12px] px-4 text-[13px] font-medium"
+                  disabled={ledgerBusy}
+                  className="mainline-btn-primary inline-flex h-10 items-center gap-1.5 rounded-[12px] px-4 text-[13px] font-medium disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  Record {entryType.toLowerCase()}
+                  {ledgerBusy && <Loader2 className="h-4 w-4 animate-spin" />}
+                  {ledgerBusy ? 'Processing...' : `Record ${entryType.toLowerCase()}`}
                 </button>
               </div>
             </form>

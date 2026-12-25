@@ -3,9 +3,22 @@ import { getActiveClientSelector } from '../lib/client-config.ts';
 
 let readyPromise: Promise<void> | null = null;
 let userProfileColumns = { hasGender: false, hasDob: false };
+let trainerSalaryColumnSupported = false;
+let extraTablesSupported = { hasSalaryPaymentsTable: false, hasStaffShiftsTable: false };
 
 export function getUserProfileColumnSupport(): { hasGender: boolean; hasDob: boolean } {
   return userProfileColumns;
+}
+
+export function getTrainerColumnSupport(): { hasSalaryInr: boolean } {
+  return { hasSalaryInr: trainerSalaryColumnSupported };
+}
+
+export function getExtraTableSupport(): {
+  hasSalaryPaymentsTable: boolean;
+  hasStaffShiftsTable: boolean;
+} {
+  return extraTablesSupported;
 }
 
 const TABLE_DEFINITIONS: Array<{ table: string; sql: string }> = [
@@ -106,10 +119,45 @@ const TABLE_DEFINITIONS: Array<{ table: string; sql: string }> = [
     availability text NOT NULL,
     consultation_fee_inr integer NOT NULL DEFAULT 1200,
     commission_pct integer NOT NULL DEFAULT 30,
+    salary_inr integer NOT NULL DEFAULT 0,
     assigned_members_count integer NOT NULL DEFAULT 0,
     sessions_delivered integer NOT NULL DEFAULT 0,
     retention_pct integer NOT NULL DEFAULT 92,
     is_active boolean NOT NULL DEFAULT true
+  )`,
+  },
+  {
+    table: 'trainer_salary_payments',
+    sql: `CREATE TABLE IF NOT EXISTS trainer_salary_payments (
+    id serial PRIMARY KEY,
+    tenant_id integer NOT NULL REFERENCES tenants(id),
+    branch_id integer NOT NULL REFERENCES branches(id),
+    trainer_id integer NOT NULL REFERENCES trainers(id),
+    trainer_name text NOT NULL,
+    month_label text NOT NULL,
+    amount_inr integer NOT NULL,
+    payment_mode text NOT NULL DEFAULT 'Bank Transfer',
+    reference_no text NOT NULL DEFAULT '',
+    notes text NOT NULL DEFAULT '',
+    paid_by text NOT NULL DEFAULT 'Admin',
+    paid_at timestamp NOT NULL DEFAULT now()
+  )`,
+  },
+  {
+    table: 'staff_shifts',
+    sql: `CREATE TABLE IF NOT EXISTS staff_shifts (
+    id serial PRIMARY KEY,
+    tenant_id integer NOT NULL REFERENCES tenants(id),
+    branch_id integer NOT NULL REFERENCES branches(id),
+    staff_email text NOT NULL,
+    staff_name text NOT NULL,
+    staff_role text NOT NULL DEFAULT 'front_desk',
+    shift_date text NOT NULL,
+    qr_token text NOT NULL,
+    status text NOT NULL DEFAULT 'Working',
+    check_in_at timestamp NOT NULL DEFAULT now(),
+    check_out_at timestamp,
+    breaks_json text NOT NULL DEFAULT '[]'
   )`,
   },
   {
@@ -419,56 +467,94 @@ async function runBootstrap(options?: { ensurePrimaryTenant?: boolean }): Promis
 
   for (const def of TABLE_DEFINITIONS) {
     if (!existingTables.has(def.table)) {
-      await pool.query(def.sql);
-      if (def.table === 'users') {
-        usersHasPasswordHash = true;
-        usersHasGender = true;
-        usersHasDob = true;
-      }
-      existingTables.add(def.table);
-    }
-  }
-
-  if (existingTables.has('users')) {
-    const tryAddColumn = async (sqlStmt: string, label: string): Promise<boolean> => {
       try {
-        await pool.query(sqlStmt);
-        return true;
+        await pool.query(def.sql);
+        if (def.table === 'users') {
+          usersHasPasswordHash = true;
+          usersHasGender = true;
+          usersHasDob = true;
+        }
+        if (def.table === 'trainers') {
+          trainerSalaryColumnSupported = true;
+        }
+        existingTables.add(def.table);
       } catch (err) {
         const pgCode = (err as { code?: string })?.code;
-        if (pgCode === '42501') {
+        if (
+          pgCode === '42501' &&
+          (def.table === 'trainer_salary_payments' || def.table === 'staff_shifts')
+        ) {
           console.warn(
-            `[bootstrap] Skipping ALTER TABLE users (${label}): insufficient privilege. Run Drizzle migration with table owner role (e.g. Neon DB).`,
+            `[bootstrap] Skipping CREATE TABLE ${def.table}: insufficient privilege. Run Drizzle migration with table owner role.`,
           );
-          return false;
+          continue;
         }
         throw err;
       }
-    };
+    }
+  }
 
+  let trainersHasSalaryInr = trainerSalaryColumnSupported;
+  if (existingTables.has('trainers') && !trainersHasSalaryInr) {
+    const tColCheck = await pool.query<{ column_name: string }>(
+      `SELECT column_name FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'trainers' AND column_name = 'salary_inr'`,
+    );
+    trainersHasSalaryInr = (tColCheck.rowCount ?? 0) > 0;
+  }
+
+  const tryAddColumn = async (sqlStmt: string, label: string): Promise<boolean> => {
+    try {
+      await pool.query(sqlStmt);
+      return true;
+    } catch (err) {
+      const pgCode = (err as { code?: string })?.code;
+      if (pgCode === '42501') {
+        console.warn(
+          `[bootstrap] Skipping ALTER TABLE (${label}): insufficient privilege. Run Drizzle migration with table owner role (e.g. Neon DB).`,
+        );
+        return false;
+      }
+      throw err;
+    }
+  };
+
+  if (existingTables.has('users')) {
     if (!usersHasPasswordHash) {
       usersHasPasswordHash = await tryAddColumn(
         `ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash text NOT NULL DEFAULT ''`,
-        'password_hash',
+        'users.password_hash',
       );
     }
     if (!usersHasGender) {
       usersHasGender = await tryAddColumn(
         `ALTER TABLE users ADD COLUMN IF NOT EXISTS gender text NOT NULL DEFAULT ''`,
-        'gender',
+        'users.gender',
       );
     }
     if (!usersHasDob) {
       usersHasDob = await tryAddColumn(
         `ALTER TABLE users ADD COLUMN IF NOT EXISTS dob text NOT NULL DEFAULT ''`,
-        'dob',
+        'users.dob',
       );
     }
+  }
+
+  if (existingTables.has('trainers') && !trainersHasSalaryInr) {
+    trainersHasSalaryInr = await tryAddColumn(
+      `ALTER TABLE trainers ADD COLUMN IF NOT EXISTS salary_inr integer NOT NULL DEFAULT 0`,
+      'trainers.salary_inr',
+    );
   }
 
   userProfileColumns = {
     hasGender: usersHasGender,
     hasDob: usersHasDob,
+  };
+  trainerSalaryColumnSupported = trainersHasSalaryInr;
+  extraTablesSupported = {
+    hasSalaryPaymentsTable: existingTables.has('trainer_salary_payments'),
+    hasStaffShiftsTable: existingTables.has('staff_shifts'),
   };
 
   if (options?.ensurePrimaryTenant !== false) {
