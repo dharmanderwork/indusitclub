@@ -130,6 +130,11 @@ export default function PortalAssessmentsView({
   });
 
   const memberAssessments = assessments.filter((a) => a.memberId === selectedMember.id);
+  const visibleMemberAssessments = isPtClient
+    ? memberAssessments
+    : memberAssessments.filter(
+        (a) => !['LIFESTYLE_HEALTH', 'EXERCISE_ATTITUDE', 'MUSCULOSKELETAL'].includes(a.assessmentType),
+      );
   const parqRecords = memberAssessments.filter((a) => a.assessmentType === 'PARQ');
   const ptFormRecords = memberAssessments.filter((a) =>
     ['LIFESTYLE_HEALTH', 'EXERCISE_ATTITUDE', 'MUSCULOSKELETAL'].includes(a.assessmentType),
@@ -168,9 +173,12 @@ export default function PortalAssessmentsView({
   const tabItems: Array<{ id: AssessmentTab; label: string; locked?: boolean }> = [
     { id: 'dashboard', label: 'Summary' },
     { id: 'parq', label: 'PAR-Q', locked: !parqAccess.ok },
-    { id: 'pt_forms', label: 'PT Forms', locked: !ptFormAccess.ok },
+    ...(isPtClient
+      ? [{ id: 'pt_forms' as AssessmentTab, label: 'PT Forms', locked: !ptFormAccess.ok }]
+      : []),
     { id: 'fitness', label: 'Fitness A–M', locked: !fitnessAccess.ok },
   ];
+  const activeTab: AssessmentTab = !isPtClient && tab === 'pt_forms' ? 'dashboard' : tab;
 
   return (
     <div className="space-y-6">
@@ -201,7 +209,7 @@ export default function PortalAssessmentsView({
           </h1>
           <p className="mt-0.5 text-[13px] text-[#737373] tabular-nums">
             {selectedMember.memberCode} · {age} yrs · {selectedMember.gender} · {branchName}
-            {assignedTrainer ? ` · Coach: ${assignedTrainer.fullName}` : ''}
+            {isPtClient && assignedTrainer ? ` · Coach: ${assignedTrainer.fullName}` : ''}
           </p>
         </div>
 
@@ -247,7 +255,7 @@ export default function PortalAssessmentsView({
             type="button"
             onClick={() => setTab(item.id)}
             className={`inline-flex items-center gap-1.5 h-8 rounded-[9px] px-3.5 text-[13px] font-medium transition-colors whitespace-nowrap ${
-              tab === item.id
+              activeTab === item.id
                 ? 'bg-white text-black shadow-xs'
                 : 'text-[#737373] hover:text-black'
             }`}
@@ -259,18 +267,24 @@ export default function PortalAssessmentsView({
       </div>
 
       {/* Summary Tab */}
-      {tab === 'dashboard' && (
+      {activeTab === 'dashboard' && (
         <div className="space-y-5">
           {/* Status Strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-black/[0.06] rounded-[18px] border border-black/[0.08] bg-white overflow-hidden">
+          <div
+            className={`grid grid-cols-2 ${
+              isPtClient ? 'sm:grid-cols-3 lg:grid-cols-5' : 'sm:grid-cols-2'
+            } divide-y sm:divide-y-0 sm:divide-x divide-black/[0.06] rounded-[18px] border border-black/[0.08] bg-white overflow-hidden`}
+          >
             {(
-              [
-                'PARQ',
-                'LIFESTYLE_HEALTH',
-                'EXERCISE_ATTITUDE',
-                'MUSCULOSKELETAL',
-                'FITNESS_TEST',
-              ] as AssessmentType[]
+              (isPtClient
+                ? [
+                    'PARQ',
+                    'LIFESTYLE_HEALTH',
+                    'EXERCISE_ATTITUDE',
+                    'MUSCULOSKELETAL',
+                    'FITNESS_TEST',
+                  ]
+                : ['PARQ', 'FITNESS_TEST']) as AssessmentType[]
             ).map((type) => {
               const info = statusMeta(type);
               return (
@@ -392,10 +406,10 @@ export default function PortalAssessmentsView({
             <div className="flex items-center justify-between pb-3 border-b border-black/[0.06]">
               <h2 className="text-[15px] font-semibold text-black">History</h2>
               <span className="text-[12px] text-[#737373] tabular-nums">
-                {memberAssessments.length} records
+                {visibleMemberAssessments.length} records
               </span>
             </div>
-            {memberAssessments.length === 0 ? (
+            {visibleMemberAssessments.length === 0 ? (
               <p className="py-8 text-center text-[13px] text-[#737373]">No submissions yet.</p>
             ) : (
               <div className="mt-1 overflow-x-auto">
@@ -410,7 +424,7 @@ export default function PortalAssessmentsView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-black/[0.05]">
-                    {memberAssessments.map((rec) => (
+                    {visibleMemberAssessments.map((rec) => (
                       <tr key={rec.id}>
                         <td className="py-2.5 pr-3 font-mono text-[12px] text-black tabular-nums">
                           {rec.assessmentDate}
@@ -444,7 +458,7 @@ export default function PortalAssessmentsView({
         </div>
       )}
 
-      {tab === 'parq' && (
+      {activeTab === 'parq' && (
         <ParqFormPanel
           key={`parq-${selectedMember.id}-${parqRecords[0]?.id ?? 0}`}
           member={selectedMember}
@@ -460,7 +474,7 @@ export default function PortalAssessmentsView({
         />
       )}
 
-      {tab === 'pt_forms' && (
+      {isPtClient && activeTab === 'pt_forms' && (
         <PtQuestionnairesPanel
           key={`pt-${selectedMember.id}-${ptFormRecords[0]?.id ?? 0}`}
           member={selectedMember}
@@ -476,7 +490,7 @@ export default function PortalAssessmentsView({
         />
       )}
 
-      {tab === 'fitness' && (
+      {activeTab === 'fitness' && (
         <FitnessAssessmentPanel
           key={`fit-${selectedMember.id}-${fitnessRecords[0]?.id ?? 0}`}
           member={selectedMember}

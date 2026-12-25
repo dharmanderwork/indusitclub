@@ -34,6 +34,7 @@ import type {
 import {
   formatInr,
   getMemberTypeLabel,
+  getOngoingPtPurchase,
   resolveBodyStatsDisplay,
   ROLE_META,
 } from '@/lib/gym-rules';
@@ -70,6 +71,7 @@ interface PortalMemberProfilePageProps {
   }) => Promise<{ ok: boolean; error?: string }>;
   onUpdateMember?: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
   onAssignPtPackage?: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
+  onUpdateOngoingPtPackage?: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
   onResetMemberPassword?: (payload: {
     memberId: number;
     newPassword: string;
@@ -103,6 +105,7 @@ export function PortalMemberProfilePage({
   onFreezeOrRenew,
   onUpdateMember,
   onAssignPtPackage,
+  onUpdateOngoingPtPackage,
   onResetMemberPassword,
 }: PortalMemberProfilePageProps) {
   const [activeTab, setActiveTab] = useState<ProfileTab>('pass');
@@ -168,6 +171,11 @@ export function PortalMemberProfilePage({
     () => ptPurchases.filter((p) => p.memberId === member.id),
     [ptPurchases, member.id],
   );
+  const ongoingPtPurchase = useMemo(
+    () => getOngoingPtPurchase(member.id, ptPurchases),
+    [member.id, ptPurchases],
+  );
+  const isPtClient = Boolean(ongoingPtPurchase);
   const memberSessions = useMemo(
     () => ptSessions.filter((s) => s.memberId === member.id),
     [ptSessions, member.id],
@@ -200,6 +208,67 @@ export function PortalMemberProfilePage({
   const totalDue = memberInvoices.reduce((s, i) => s + i.balanceDueInr, 0);
   const totalPaid = memberInvoices.reduce((s, i) => s + i.paidInr, 0);
   const selectedPtPackage = ptPackages.find((p) => String(p.id) === ptPkgId);
+
+  // Ongoing PT package update form state
+  const [updPkgId, setUpdPkgId] = useState<string>(
+    ongoingPtPurchase ? String(ongoingPtPurchase.packageId) : '',
+  );
+  const [updTrainerId, setUpdTrainerId] = useState<string>(
+    ongoingPtPurchase ? String(ongoingPtPurchase.trainerId) : '',
+  );
+  const [updTotal, setUpdTotal] = useState<string>(
+    ongoingPtPurchase ? String(ongoingPtPurchase.totalSessions) : '',
+  );
+  const [updRemaining, setUpdRemaining] = useState<string>(
+    ongoingPtPurchase ? String(ongoingPtPurchase.remainingSessions) : '',
+  );
+  const [updValidUntil, setUpdValidUntil] = useState<string>(
+    ongoingPtPurchase ? ongoingPtPurchase.validUntil : '',
+  );
+  const [confirmEndPt, setConfirmEndPt] = useState(false);
+
+  async function handleUpdateOngoingPt(e: React.FormEvent) {
+    e.preventDefault();
+    if (!onUpdateOngoingPtPackage || !ongoingPtPurchase) return;
+    setPtBusy(true);
+    setPtErr('');
+    setPtMsg('');
+    const res = await onUpdateOngoingPtPackage({
+      memberId: member.id,
+      purchaseId: ongoingPtPurchase.id,
+      packageId: updPkgId ? Number(updPkgId) : ongoingPtPurchase.packageId,
+      trainerId: updTrainerId ? Number(updTrainerId) : ongoingPtPurchase.trainerId,
+      totalSessions: updTotal === '' ? ongoingPtPurchase.totalSessions : Number(updTotal),
+      remainingSessions:
+        updRemaining === '' ? ongoingPtPurchase.remainingSessions : Number(updRemaining),
+      validUntil: updValidUntil || ongoingPtPurchase.validUntil,
+    });
+    setPtBusy(false);
+    if (!res.ok) {
+      setPtErr(res.error ?? 'Could not update ongoing PT package.');
+    } else {
+      setPtMsg('Ongoing PT package updated successfully.');
+    }
+  }
+
+  async function handleEndOngoingPt() {
+    if (!onUpdateOngoingPtPackage || !ongoingPtPurchase) return;
+    setPtBusy(true);
+    setPtErr('');
+    setPtMsg('');
+    const res = await onUpdateOngoingPtPackage({
+      memberId: member.id,
+      purchaseId: ongoingPtPurchase.id,
+      cancel: true,
+    });
+    setPtBusy(false);
+    setConfirmEndPt(false);
+    if (!res.ok) {
+      setPtErr(res.error ?? 'Could not end ongoing PT package.');
+    } else {
+      setPtMsg('PT package ended and trainer unassigned.');
+    }
+  }
 
   async function handleAssignPt(e: React.FormEvent) {
     e.preventDefault();
@@ -242,7 +311,7 @@ export function PortalMemberProfilePage({
       emergencyContact: editEmergency.trim(),
       address: editAddress.trim(),
       branchId: editBranchId,
-      assignedTrainerId: editTrainerId ? Number(editTrainerId) : null,
+      ...(isPtClient ? { assignedTrainerId: editTrainerId ? Number(editTrainerId) : null } : {}),
       weightKg: editWeightKg.trim() === '' ? 0 : Math.max(0, Number(editWeightKg)),
       bodyFatPct: editBodyFatPct.trim() === '' ? 0 : Math.max(0, Number(editBodyFatPct)),
       goals: editGoals.trim(),
@@ -252,7 +321,7 @@ export function PortalMemberProfilePage({
     if (!res.ok) {
       setEditErr(res.error ?? 'Could not update member profile.');
     } else {
-      setEditMsg('Member profile, body stats, and trainer assignment saved.');
+      setEditMsg('Member profile and body stats saved.');
     }
   }
 
@@ -284,13 +353,19 @@ export function PortalMemberProfilePage({
   const tabs: Array<{ id: ProfileTab; label: string; icon: typeof QrCode }> = [
     { id: 'pass', label: 'Pass & Details', icon: QrCode },
     { id: 'calendar', label: 'Attendance Calendar', icon: CalendarDays },
-    { id: 'pt', label: `PT Sessions (${memberSessions.length})`, icon: Dumbbell },
   ];
+  if (isPtClient || canEditMember) {
+    tabs.push({
+      id: 'pt',
+      label: isPtClient ? `PT Package (${memberSessions.length})` : 'Assign PT',
+      icon: Dumbbell,
+    });
+  }
   if (canViewBillingSummary) {
     tabs.push({ id: 'payments', label: `Payments (${memberInvoices.length})`, icon: CreditCard });
   }
   if (canEditMember && onUpdateMember) {
-    tabs.push({ id: 'edit', label: 'Edit & Trainer', icon: Edit3 });
+    tabs.push({ id: 'edit', label: isPtClient ? 'Edit & Trainer' : 'Edit Profile', icon: Edit3 });
   }
   if (canResetMemberPassword && onResetMemberPassword) {
     tabs.push({ id: 'password', label: 'Reset Password', icon: KeyRound });
@@ -340,25 +415,33 @@ export function PortalMemberProfilePage({
               {member.fullName}
             </h1>
             <p className="text-[13px] text-white/85 mt-0.5">
-              {member.planName} · Valid through {member.endDate} · Coach:{' '}
-              <strong className="font-semibold text-white">
-                {assignedTrainer?.fullName ?? 'Unassigned'}
-              </strong>
+              {member.planName} · Valid through {member.endDate}
+              {isPtClient && assignedTrainer ? (
+                <>
+                  {' '}· Coach: <strong className="font-semibold text-white">{assignedTrainer.fullName}</strong>
+                </>
+              ) : null}
             </p>
           </div>
-          <div className="grid grid-cols-3 gap-4 border-t md:border-t-0 border-white/20 pt-3 md:pt-0 tabular-nums shrink-0">
+          <div
+            className={`grid ${
+              isPtClient ? 'grid-cols-3' : 'grid-cols-2'
+            } gap-4 border-t md:border-t-0 border-white/20 pt-3 md:pt-0 tabular-nums shrink-0`}
+          >
             <div>
               <p className="text-[11px] text-white/75">Check-ins</p>
               <p className="font-display text-[20px] font-semibold text-white">
                 {memberAttendance.length}
               </p>
             </div>
-            <div>
-              <p className="text-[11px] text-white/75">PT Left</p>
-              <p className="font-display text-[20px] font-semibold text-white">
-                {memberPurchases.reduce((s, p) => s + p.remainingSessions, 0)}
-              </p>
-            </div>
+            {isPtClient && ongoingPtPurchase && (
+              <div>
+                <p className="text-[11px] text-white/75">PT Left</p>
+                <p className="font-display text-[20px] font-semibold text-white">
+                  {ongoingPtPurchase.remainingSessions}/{ongoingPtPurchase.totalSessions}
+                </p>
+              </div>
+            )}
             <div>
               <p className="text-[11px] text-white/75">PAR-Q</p>
               <p className="font-display text-[15px] font-semibold text-white mt-0.5">
@@ -472,12 +555,14 @@ export function PortalMemberProfilePage({
                   <p className="text-[11px] text-[#737373]">Frozen days</p>
                   <p className="font-medium text-black">{member.frozenDays} days</p>
                 </div>
-                <div>
-                  <p className="text-[11px] text-[#737373]">Assigned trainer</p>
-                  <p className="font-medium text-[#2667FF]">
-                    {assignedTrainer?.fullName ?? 'Unassigned'}
-                  </p>
-                </div>
+                {isPtClient && (
+                  <div>
+                    <p className="text-[11px] text-[#737373]">Assigned trainer</p>
+                    <p className="font-medium text-[#2667FF]">
+                      {assignedTrainer?.fullName ?? ongoingPtPurchase?.trainerName ?? '—'}
+                    </p>
+                  </div>
+                )}
                 <div>
                   <p className="text-[11px] text-[#737373]">Emergency contact</p>
                   <p className="font-medium text-black">{member.emergencyContact || 'Not added'}</p>
@@ -619,7 +704,137 @@ export function PortalMemberProfilePage({
             )}
           </div>
 
-          {canEditMember && onAssignPtPackage && ptPackages.length > 0 && activeTrainers.length > 0 && (
+          {/* Update Ongoing PT Package (when 1 active package exists) */}
+          {canEditMember && ongoingPtPurchase && onUpdateOngoingPtPackage && (
+            <section className="liquid-glass-card rounded-[18px] p-5 sm:p-6 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-[17px] font-semibold text-black">
+                    Update ongoing PT package
+                  </h2>
+                  <p className="text-[12px] text-[#737373]">
+                    One active PT package per member at a time. Adjust the package, trainer, credits, or validity below.
+                  </p>
+                </div>
+                {!confirmEndPt ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmEndPt(true)}
+                    className="h-8 rounded-[8px] border border-red-200 px-3 text-[12px] font-medium text-[#DC2626] hover:bg-red-50"
+                  >
+                    End PT package
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={ptBusy}
+                      onClick={() => void handleEndOngoingPt()}
+                      className="h-8 rounded-[8px] bg-[#DC2626] px-3 text-[12px] font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                    >
+                      Confirm end
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmEndPt(false)}
+                      className="h-8 rounded-[8px] border border-black/15 px-3 text-[12px] font-medium text-[#24292F]"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <form onSubmit={handleUpdateOngoingPt} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                <div className="lg:col-span-2">
+                  <label htmlFor="upd-pkg" className="mainline-label">PT package</label>
+                  <select
+                    id="upd-pkg"
+                    value={updPkgId || String(ongoingPtPurchase.packageId)}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setUpdPkgId(nextId);
+                      const matched = ptPackages.find((p) => String(p.id) === nextId);
+                      if (matched) {
+                        setUpdTotal(String(matched.sessionsCount));
+                      }
+                    }}
+                    className="mainline-input"
+                  >
+                    {ptPackages.map((pkg) => (
+                      <option key={pkg.id} value={String(pkg.id)}>
+                        {pkg.name} ({pkg.sessionsCount} sess{showPricing ? ` · ${formatInr(pkg.priceInr)}` : ''})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="upd-trainer" className="mainline-label">Assigned trainer</label>
+                  <select
+                    id="upd-trainer"
+                    required
+                    value={updTrainerId || String(ongoingPtPurchase.trainerId)}
+                    onChange={(e) => setUpdTrainerId(e.target.value)}
+                    className="mainline-input"
+                  >
+                    {activeTrainers.map((t) => (
+                      <option key={t.id} value={String(t.id)}>
+                        {t.fullName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="upd-total" className="mainline-label">Total sessions</label>
+                  <input
+                    id="upd-total"
+                    type="number"
+                    min={1}
+                    value={updTotal}
+                    onChange={(e) => setUpdTotal(e.target.value)}
+                    className="mainline-input tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="upd-rem" className="mainline-label">Remaining</label>
+                  <input
+                    id="upd-rem"
+                    type="number"
+                    min={0}
+                    value={updRemaining}
+                    onChange={(e) => setUpdRemaining(e.target.value)}
+                    className="mainline-input tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="upd-valid" className="mainline-label">Valid until</label>
+                  <input
+                    id="upd-valid"
+                    type="date"
+                    value={updValidUntil}
+                    onChange={(e) => setUpdValidUntil(e.target.value)}
+                    className="mainline-input tabular-nums"
+                  />
+                </div>
+                <div className="sm:col-span-2 lg:col-span-4 flex flex-wrap items-center justify-end gap-3 pt-5">
+                  <div className="text-[12px]">
+                    {ptErr && <span className="font-medium text-[#DC2626]">{ptErr}</span>}
+                    {ptMsg && <span className="font-medium text-[#16A34A]">{ptMsg}</span>}
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={ptBusy}
+                    className="mainline-btn-primary h-10 rounded-[10px] px-4 text-[13px] font-medium disabled:opacity-60"
+                  >
+                    {ptBusy ? 'Saving...' : 'Save PT updates'}
+                  </button>
+                </div>
+              </form>
+            </section>
+          )}
+
+          {/* Assign PT package (ONLY when member has no ongoing PT package) */}
+          {canEditMember && !ongoingPtPurchase && onAssignPtPackage && ptPackages.length > 0 && activeTrainers.length > 0 && (
             <section className="liquid-glass-card rounded-[18px] p-5 sm:p-6 space-y-4">
               <div className="flex items-center gap-2">
                 <Plus className="h-4 w-4 text-[#2667FF]" />
@@ -628,7 +843,7 @@ export function PortalMemberProfilePage({
                     Assign PT package
                   </h2>
                   <p className="text-[12px] text-[#737373]">
-                    Creates a separate Personal Training GST invoice and unlocks PT sessions.
+                    Creates a separate Personal Training GST invoice, pairs the trainer, and upgrades this member to PT Member.
                   </p>
                 </div>
               </div>
@@ -933,22 +1148,27 @@ export function PortalMemberProfilePage({
             </div>
 
             <div className="form-section-card grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <div>
-                <label htmlFor="ed-trainer" className="mainline-label">Assigned trainer</label>
-                <select
-                  id="ed-trainer"
-                  value={editTrainerId}
-                  onChange={(e) => setEditTrainerId(e.target.value)}
-                  className="mainline-input"
-                >
-                  <option value="">No trainer assigned</option>
-                  {activeTrainers.map((t) => (
-                    <option key={t.id} value={String(t.id)}>
-                      {t.fullName} ({t.speciality})
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {isPtClient ? (
+                <div>
+                  <label htmlFor="ed-trainer" className="mainline-label">Assigned trainer</label>
+                  <select
+                    id="ed-trainer"
+                    value={editTrainerId}
+                    onChange={(e) => setEditTrainerId(e.target.value)}
+                    className="mainline-input"
+                  >
+                    {activeTrainers.map((t) => (
+                      <option key={t.id} value={String(t.id)}>
+                        {t.fullName} ({t.speciality})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div className="rounded-[10px] border border-dashed border-black/15 bg-black/[0.02] px-3 py-2.5 text-[12px] text-[#737373]">
+                  Trainer assignment is only available for PT Members. Assign a PT package first.
+                </div>
+              )}
               <div>
                 <label htmlFor="ed-branch" className="mainline-label">Home branch</label>
                 <select

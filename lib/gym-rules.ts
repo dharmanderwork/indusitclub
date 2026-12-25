@@ -568,6 +568,7 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
     'check_out',
     'record_payment',
     'assign_pt_package',
+    'update_ongoing_pt_package',
     'schedule_pt_session',
     'log_pt_session',
     'update_pt_status',
@@ -602,6 +603,7 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
     'check_out',
     'record_payment',
     'assign_pt_package',
+    'update_ongoing_pt_package',
     'schedule_pt_session',
     'log_pt_session',
     'update_pt_status',
@@ -633,6 +635,7 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
     'check_out',
     'record_payment',
     'assign_pt_package',
+    'update_ongoing_pt_package',
     'schedule_pt_session',
     'log_pt_session',
     'update_pt_status',
@@ -654,6 +657,7 @@ const ROLE_ACTION_ALLOWLIST: Record<UserRole, Set<string>> = {
     'check_out',
     'record_payment',
     'assign_pt_package',
+    'update_ongoing_pt_package',
     'schedule_pt_session',
     'update_pt_status',
     'onboard_trainer',
@@ -1120,17 +1124,25 @@ export function toggleTenantModuleJson(
   return JSON.stringify(base);
 }
 
+export function getOngoingPtPurchase<
+  T extends { memberId: number; status: string; remainingSessions?: number },
+>(memberId: number, ptPurchases: T[]): T | null {
+  return (
+    ptPurchases.find(
+      (p) =>
+        p.memberId === memberId &&
+        p.status !== 'Cancelled' &&
+        p.status !== 'Expired' &&
+        (p.remainingSessions === undefined || p.remainingSessions > 0 || p.status === 'Active'),
+    ) ?? null
+  );
+}
+
 export function isPtMember(
   memberId: number,
   ptPurchases: Array<{ memberId: number; status: string; remainingSessions?: number }>,
 ): boolean {
-  return ptPurchases.some(
-    (p) =>
-      p.memberId === memberId &&
-      p.status !== 'Cancelled' &&
-      p.status !== 'Expired' &&
-      (p.remainingSessions === undefined || p.remainingSessions > 0 || p.status === 'Active'),
-  );
+  return Boolean(getOngoingPtPurchase(memberId, ptPurchases));
 }
 
 export function getMemberTypeLabel(

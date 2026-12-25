@@ -22,6 +22,7 @@ import {
   formatInr,
   formatInvoiceNumber,
   getMemberTypeLabel,
+  getOngoingPtPurchase,
   getSameDayVisitingBranchId,
   groupAttendanceByIstDate,
   hasBookingConflict,
@@ -654,7 +655,16 @@ test('consultation module toggle, PT member tracking, assessment edit RBAC, walk
   assert.equal(canPerformAction('trainer', 'log_pt_session'), true);
   assert.equal(canPerformAction('trainer', 'schedule_pt_session'), false);
   assert.equal(canPerformAction('front_desk', 'assign_pt_package'), true);
+  assert.equal(canPerformAction('front_desk', 'update_ongoing_pt_package'), true);
+  assert.equal(canPerformAction('branch_manager', 'update_ongoing_pt_package'), true);
+  assert.equal(canPerformAction('gym_owner', 'update_ongoing_pt_package'), true);
+  assert.equal(canPerformAction('super_admin', 'update_ongoing_pt_package'), true);
   assert.equal(canPerformAction('trainer', 'assign_pt_package'), false);
+  assert.equal(canPerformAction('trainer', 'update_ongoing_pt_package'), false);
+  assert.equal(canPerformAction('member', 'update_ongoing_pt_package'), false);
+  assert.equal(getOngoingPtPurchase(1, purchases)?.remainingSessions, 8);
+  assert.equal(getOngoingPtPurchase(2, purchases), null);
+  assert.equal(getOngoingPtPurchase(3, purchases), null);
 
   // Assessment fill RBAC: member read-only; PT forms assigned trainer only; PAR-Q & Fitness any trainer
   const memberA = { id: 10, assignedTrainerId: 1 };

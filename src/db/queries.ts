@@ -49,6 +49,7 @@ import {
   evaluateCheckInEligibility,
   evaluateCrossBranchCheckIn,
   formatInvoiceNumber,
+  getOngoingPtPurchase,
   hasBookingConflict,
   isBranchOwnershipAllowed,
   isConsultationModuleEnabled,
@@ -848,7 +849,8 @@ export async function executeWorkspaceMutation(
             startDate,
             endDate,
             frozenDays: 0,
-            assignedTrainerId: validTrainer?.id ?? null,
+            // Trainers are assigned ONLY when a PT package is enrolled.
+            assignedTrainerId: validPtPackage && validTrainer ? validTrainer.id : null,
             goals: String(payload.goals ?? 'General Fitness'),
             healthNotes: String(payload.healthNotes ?? ''),
           })
@@ -1069,7 +1071,7 @@ export async function executeWorkspaceMutation(
             planName: plan.name,
             startDate,
             endDate,
-            assignedTrainerId: validTrainer?.id ?? null,
+            assignedTrainerId: validPtPackage && validTrainer ? validTrainer.id : null,
             status: 'Active',
             qrToken: `${tenant.slug.toUpperCase()}:${member.memberCode}:${branch.code}`,
             healthNotes: isWebsiteSignup ? '' : member.healthNotes,
@@ -1281,14 +1283,26 @@ export async function executeWorkspaceMutation(
           .limit(1);
         if (!targetBranch) return { ok: false, error: 'Selected branch was not found.' };
 
-        let assignedTrainerId: number | null = member.assignedTrainerId;
+        const existingMemberPurchases = await db
+          .select()
+          .from(ptPurchases)
+          .where(and(eq(ptPurchases.tenantId, tenantId), eq(ptPurchases.memberId, member.id)));
+        const ongoingPt = getOngoingPtPurchase(member.id, existingMemberPurchases);
+
+        let assignedTrainerId: number | null = ongoingPt ? member.assignedTrainerId : null;
         if (payload.assignedTrainerId !== undefined) {
           if (payload.assignedTrainerId === null || payload.assignedTrainerId === '') {
             assignedTrainerId = null;
           } else {
+            if (!ongoingPt) {
+              return {
+                ok: false,
+                error: 'Cannot assign a trainer to a non-PT member. Assign a PT package first.',
+              };
+            }
             const tid = Number(payload.assignedTrainerId);
             const [trainerRow] = await db
-              .select({ id: trainers.id, isActive: trainers.isActive })
+              .select({ id: trainers.id, fullName: trainers.fullName, isActive: trainers.isActive })
               .from(trainers)
               .where(and(eq(trainers.id, tid), eq(trainers.tenantId, tenantId)))
               .limit(1);
@@ -1296,6 +1310,10 @@ export async function executeWorkspaceMutation(
               return { ok: false, error: 'Selected trainer must be active in this gym.' };
             }
             assignedTrainerId = trainerRow.id;
+            await db
+              .update(ptPurchases)
+              .set({ trainerId: trainerRow.id, trainerName: trainerRow.fullName })
+              .where(eq(ptPurchases.id, ongoingPt.id));
           }
         }
 
@@ -1437,6 +1455,18 @@ export async function executeWorkspaceMutation(
           return { ok: false, error: 'Forbidden: Member belongs to another branch.' };
         }
 
+        const existingPurchases = await db
+          .select()
+          .from(ptPurchases)
+          .where(and(eq(ptPurchases.tenantId, tenantId), eq(ptPurchases.memberId, member.id)));
+        const existingOngoing = getOngoingPtPurchase(member.id, existingPurchases);
+        if (existingOngoing) {
+          return {
+            ok: false,
+            error: `This member already has an ongoing PT package ("${existingOngoing.packageName}"). Update that package instead.`,
+          };
+        }
+
         const startDate = new Date().toISOString().slice(0, 10);
         const validUntil = calculateMembershipEndDate(startDate, pkg.validityDays, 0);
 
@@ -1530,6 +1560,121 @@ export async function executeWorkspaceMutation(
         });
 
         return { ok: true, purchase };
+      }
+
+      case 'update_ongoing_pt_package': {
+        const purchaseId = Number(payload.purchaseId);
+        const [existing] = await db
+          .select()
+          .from(ptPurchases)
+          .where(and(eq(ptPurchases.id, purchaseId), eq(ptPurchases.tenantId, tenantId)))
+          .limit(1);
+        if (!existing) {
+          return { ok: false, error: 'Ongoing PT package not found.' };
+        }
+        if (!assertBranch(existing.branchId)) {
+          return { ok: false, error: 'Forbidden: Member belongs to another branch.' };
+        }
+
+        const [member] = await db
+          .select()
+          .from(members)
+          .where(and(eq(members.id, existing.memberId), eq(members.tenantId, tenantId)))
+          .limit(1);
+        if (!member) {
+          return { ok: false, error: 'Linked member not found.' };
+        }
+
+        if (payload.cancel === true || payload.status === 'Cancelled') {
+          await db
+            .update(ptPurchases)
+            .set({ status: 'Cancelled' })
+            .where(eq(ptPurchases.id, existing.id));
+          await db
+            .update(members)
+            .set({ assignedTrainerId: null })
+            .where(and(eq(members.id, member.id), eq(members.tenantId, tenantId)));
+          await db.insert(auditLogs).values({
+            tenantId,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: 'PT_PACKAGE_CANCELLED',
+            entityType: 'Member',
+            entityId: member.memberCode,
+            details: `Ended ongoing PT package "${existing.packageName}" and unassigned trainer.`,
+          });
+          return { ok: true };
+        }
+
+        const nextPackageId = payload.ptPackageId ?? payload.packageId;
+        let packageId = existing.packageId;
+        let packageName = existing.packageName;
+        if (nextPackageId && Number(nextPackageId) !== existing.packageId) {
+          const [pkg] = await db
+            .select()
+            .from(ptPackages)
+            .where(and(eq(ptPackages.id, Number(nextPackageId)), eq(ptPackages.tenantId, tenantId)))
+            .limit(1);
+          if (!pkg) {
+            return { ok: false, error: 'Selected PT package not found.' };
+          }
+          packageId = pkg.id;
+          packageName = pkg.name;
+        }
+
+        const requestedTrainerId = payload.trainerId ? Number(payload.trainerId) : existing.trainerId;
+        const [trainer] = await db
+          .select()
+          .from(trainers)
+          .where(and(eq(trainers.id, requestedTrainerId), eq(trainers.tenantId, tenantId)))
+          .limit(1);
+        if (!trainer || !trainer.isActive) {
+          return { ok: false, error: 'Selected trainer must be active in this gym.' };
+        }
+
+        const totalSessions =
+          payload.totalSessions !== undefined && payload.totalSessions !== ''
+            ? Math.max(1, Math.round(Number(payload.totalSessions)))
+            : existing.totalSessions;
+        const remainingSessions =
+          payload.remainingSessions !== undefined && payload.remainingSessions !== ''
+            ? Math.max(0, Math.min(totalSessions, Math.round(Number(payload.remainingSessions))))
+            : Math.min(totalSessions, existing.remainingSessions);
+        const validUntil =
+          String(payload.validUntil ?? existing.validUntil).trim() || existing.validUntil;
+        const nextStatus = remainingSessions === 0 ? 'Exhausted' : 'Active';
+
+        const [updatedPurchase] = await db
+          .update(ptPurchases)
+          .set({
+            packageId,
+            packageName,
+            trainerId: trainer.id,
+            trainerName: trainer.fullName,
+            totalSessions,
+            remainingSessions,
+            validUntil,
+            status: nextStatus,
+          })
+          .where(eq(ptPurchases.id, existing.id))
+          .returning();
+
+        await db
+          .update(members)
+          .set({ assignedTrainerId: nextStatus === 'Active' ? trainer.id : null })
+          .where(and(eq(members.id, member.id), eq(members.tenantId, tenantId)));
+
+        await db.insert(auditLogs).values({
+          tenantId,
+          actorEmail: actor.email,
+          actorRole: actor.role,
+          action: 'PT_PACKAGE_UPDATED',
+          entityType: 'Member',
+          entityId: member.memberCode,
+          details: `Updated PT package to ${packageName} (${remainingSessions}/${totalSessions} left, valid till ${validUntil}, coach ${trainer.fullName}).`,
+        });
+
+        return { ok: true, purchase: updatedPurchase };
       }
 
       case 'reset_member_password': {

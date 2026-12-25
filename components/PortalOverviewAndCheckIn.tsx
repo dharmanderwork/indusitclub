@@ -72,8 +72,8 @@ export function PortalOverviewView({
   onOpenMemberAssessment,
 }: OverviewProps) {
   const activeMembers = members.filter((m) => m.status === 'Active');
-  const ptMembersCount = members.filter((m) => isPtMember(m.id, ptPurchases)).length;
-  const regularMembersCount = Math.max(0, members.length - ptMembersCount);
+  const ptMembersCount = activeMembers.filter((m) => isPtMember(m.id, ptPurchases)).length;
+  const regularMembersCount = Math.max(0, activeMembers.length - ptMembersCount);
   const attentionMembers = members.filter(
     (m) => m.status === 'Expired' || m.status === 'Frozen',
   );

@@ -72,6 +72,7 @@ interface MembersViewProps {
   onApproveMember?: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string; warning?: string }>;
   onUpdateMember?: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
   onAssignPtPackage?: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
+  onUpdateOngoingPtPackage?: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string }>;
   onResetMemberPassword?: (payload: { memberId: number; newPassword: string }) => Promise<{ ok: boolean; error?: string }>;
   onFreezeOrRenew: (payload: {
     memberId: number;
@@ -113,6 +114,7 @@ export function PortalMembersView({
   onApproveMember,
   onUpdateMember,
   onAssignPtPackage,
+  onUpdateOngoingPtPackage,
   onResetMemberPassword,
   onFreezeOrRenew,
 }: MembersViewProps) {
@@ -250,7 +252,7 @@ export function PortalMembersView({
         gender,
         branchId,
         planId,
-        assignedTrainerId: assignedTrainerId ? Number(assignedTrainerId) : null,
+        assignedTrainerId: ptPackageId && assignedTrainerId ? Number(assignedTrainerId) : null,
         ptPackageId: ptPackageId ? Number(ptPackageId) : null,
         discountInr,
         paymentMode,
@@ -305,7 +307,7 @@ export function PortalMembersView({
       memberId: approvingMember.id,
       branchId: approveBranchId,
       planId: approvePlanId,
-      assignedTrainerId: approveTrainerId ? Number(approveTrainerId) : null,
+      assignedTrainerId: approvePtPackageId && approveTrainerId ? Number(approveTrainerId) : null,
       ptPackageId: approvePtPackageId ? Number(approvePtPackageId) : null,
       phone: approvePhone.trim() || approvingMember.phone,
       paymentMode: approveMode,
@@ -348,6 +350,7 @@ export function PortalMembersView({
         onFreezeOrRenew={onFreezeOrRenew}
         onUpdateMember={onUpdateMember}
         onAssignPtPackage={onAssignPtPackage}
+        onUpdateOngoingPtPackage={onUpdateOngoingPtPackage}
         onResetMemberPassword={onResetMemberPassword}
       />
     );
@@ -787,17 +790,45 @@ export function PortalMembersView({
                     className="mainline-input"
                   />
                 </div>
+                {ptPackages.length > 0 && (
+                  <div>
+                    <label htmlFor="reg-pt-pkg" className="block text-[12px] font-medium text-[#24292F] mb-1">
+                      Optional PT package
+                    </label>
+                    <select
+                      id="reg-pt-pkg"
+                      value={ptPackageId}
+                      onChange={(e) => {
+                        const nextPkg = e.target.value;
+                        setPtPackageId(nextPkg);
+                        if (!nextPkg) setAssignedTrainerId('');
+                      }}
+                      className="w-full h-10 rounded-[10px] border border-black/15 px-3 text-[14px] bg-white focus:border-[#2667FF] focus:outline-none"
+                    >
+                      <option value="">No PT package</option>
+                      {ptPackages.map((pkg) => (
+                        <option key={pkg.id} value={String(pkg.id)}>
+                          {pkg.name} ({pkg.sessionsCount} sessions{canViewBillingSummary ? ` · ${formatInr(pkg.priceInr)}` : ''})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              {ptPackageId && (
                 <div>
                   <label htmlFor="reg-trainer" className="mainline-label">
-                    Assign trainer (optional)
+                    Assigned trainer (required for PT package)
                   </label>
                   <select
                     id="reg-trainer"
+                    required
                     value={assignedTrainerId}
                     onChange={(e) => setAssignedTrainerId(e.target.value)}
                     className="mainline-input"
                   >
-                    <option value="">No trainer yet</option>
+                    <option value="">Select active trainer</option>
                     {activeTrainers.map((t) => (
                       <option key={t.id} value={String(t.id)}>
                         {t.fullName}
@@ -805,29 +836,8 @@ export function PortalMembersView({
                     ))}
                   </select>
                 </div>
-              </div>
-              </div>
-
-              {ptPackages.length > 0 && assignedTrainerId && (
-                <div>
-                  <label htmlFor="reg-pt-pkg" className="block text-[12px] font-medium text-[#24292F] mb-1">
-                    Optional PT package
-                  </label>
-                  <select
-                    id="reg-pt-pkg"
-                    value={ptPackageId}
-                    onChange={(e) => setPtPackageId(e.target.value)}
-                    className="w-full h-10 rounded-[10px] border border-black/15 px-3 text-[14px] bg-white focus:border-[#2667FF] focus:outline-none"
-                  >
-                    <option value="">Membership only (no PT package)</option>
-                    {ptPackages.map((pkg) => (
-                      <option key={pkg.id} value={String(pkg.id)}>
-                        {pkg.name} ({pkg.sessionsCount} sessions{canViewBillingSummary ? ` · ${formatInr(pkg.priceInr)}` : ''})
-                      </option>
-                    ))}
-                  </select>
-                </div>
               )}
+              </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -1068,41 +1078,48 @@ export function PortalMembersView({
                       className="mainline-input"
                     />
                   </div>
+                  {ptPackages.length > 0 && (
+                    <div>
+                      <label htmlFor="app-pt-pkg" className="mainline-label">
+                        PT package (optional)
+                      </label>
+                      <select
+                        id="app-pt-pkg"
+                        value={approvePtPackageId}
+                        onChange={(e) => {
+                          const nextPkg = e.target.value;
+                          setApprovePtPackageId(nextPkg);
+                          if (!nextPkg) setApproveTrainerId('');
+                        }}
+                        className="mainline-input"
+                      >
+                        <option value="">No PT package</option>
+                        {ptPackages.map((pkg) => (
+                          <option key={pkg.id} value={String(pkg.id)}>
+                            {pkg.name} ({pkg.sessionsCount} sessions · {formatInr(pkg.priceInr)})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+
+                {approvePtPackageId && (
                   <div>
                     <label htmlFor="app-trainer" className="mainline-label">
-                      Assigned trainer (optional)
+                      Assigned trainer (required for PT package)
                     </label>
                     <select
                       id="app-trainer"
+                      required
                       value={approveTrainerId}
                       onChange={(e) => setApproveTrainerId(e.target.value)}
                       className="mainline-input"
                     >
-                      <option value="">No trainer</option>
+                      <option value="">Select active trainer</option>
                       {activeTrainers.map((t) => (
                         <option key={t.id} value={String(t.id)}>
                           {t.fullName}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                {ptPackages.length > 0 && approveTrainerId && (
-                  <div>
-                    <label htmlFor="app-pt-pkg" className="mainline-label">
-                      PT package (optional)
-                    </label>
-                    <select
-                      id="app-pt-pkg"
-                      value={approvePtPackageId}
-                      onChange={(e) => setApprovePtPackageId(e.target.value)}
-                      className="mainline-input"
-                    >
-                      <option value="">No PT package</option>
-                      {ptPackages.map((pkg) => (
-                        <option key={pkg.id} value={String(pkg.id)}>
-                          {pkg.name} ({pkg.sessionsCount} sessions · {formatInr(pkg.priceInr)})
                         </option>
                       ))}
                     </select>

@@ -26,6 +26,7 @@ import {
   evaluateCheckInEligibility,
   evaluateCrossBranchCheckIn,
   formatInvoiceNumber,
+  getOngoingPtPurchase,
   getSameDayVisitingBranchId,
   hasBookingConflict,
   isConsultationModuleEnabled,
@@ -393,16 +394,24 @@ export function GymPortalApp({
       const startDate = nowIso.slice(0, 10);
       const endDate = calculateMembershipEndDate(startDate, plan.durationDays, 0);
       const initialStatus = resolveMemberRegistrationStatus(role);
-      const assignedTrainerId =
-        payload.assignedTrainerId !== undefined && payload.assignedTrainerId !== null && String(payload.assignedTrainerId) !== ''
-          ? Number(payload.assignedTrainerId)
-          : bundle.trainers[0]?.id ?? null;
       const ptPackageId =
         payload.ptPackageId !== undefined && payload.ptPackageId !== null && String(payload.ptPackageId) !== ''
           ? Number(payload.ptPackageId)
           : null;
       const ptPkg = ptPackageId ? bundle.ptPackages.find((p) => p.id === ptPackageId) ?? null : null;
-      const ptTrainer = assignedTrainerId ? bundle.trainers.find((t) => t.id === assignedTrainerId) ?? null : null;
+      const requestedTrainerId =
+        payload.assignedTrainerId !== undefined && payload.assignedTrainerId !== null && String(payload.assignedTrainerId) !== ''
+          ? Number(payload.assignedTrainerId)
+          : null;
+      const ptTrainer = ptPkg
+        ? (requestedTrainerId
+            ? bundle.trainers.find((t) => t.id === requestedTrainerId && t.isActive) ?? null
+            : bundle.trainers.find((t) => t.isActive) ?? null)
+        : null;
+      if (ptPkg && !ptTrainer) {
+        return { ok: false, error: 'Please select an active trainer for the PT package.' };
+      }
+      const assignedTrainerId = ptPkg && ptTrainer ? ptTrainer.id : null;
 
       const newMember = {
         id: nextId,
@@ -553,16 +562,40 @@ export function GymPortalApp({
         return { ok: false, error: 'Valid branch and plan are required to approve.' };
       }
       const phone = String(payload.phone ?? member.phone).trim() || member.phone;
-      const assignedTrainerId =
-        payload.assignedTrainerId !== undefined && payload.assignedTrainerId !== null && String(payload.assignedTrainerId) !== ''
-          ? Number(payload.assignedTrainerId)
-          : member.assignedTrainerId;
+      const existingPendingPt = bundle.ptPurchases.find(
+        (p) => p.memberId === member.id && p.status === 'Pending Approval',
+      );
+      const existingOngoingPt = getOngoingPtPurchase(member.id, bundle.ptPurchases);
       const ptPackageId =
         payload.ptPackageId !== undefined && payload.ptPackageId !== null && String(payload.ptPackageId) !== ''
           ? Number(payload.ptPackageId)
           : null;
+      if (ptPackageId && (existingOngoingPt || existingPendingPt)) {
+        return {
+          ok: false,
+          error: 'This member already has a PT package assigned. Update the ongoing PT package after approval.',
+        };
+      }
       const ptPkg = ptPackageId ? bundle.ptPackages.find((p) => p.id === ptPackageId) ?? null : null;
-      const ptTrainer = assignedTrainerId ? bundle.trainers.find((t) => t.id === assignedTrainerId) ?? null : null;
+      const requestedTrainerId =
+        payload.assignedTrainerId !== undefined && payload.assignedTrainerId !== null && String(payload.assignedTrainerId) !== ''
+          ? Number(payload.assignedTrainerId)
+          : null;
+      const ptTrainer = ptPkg
+        ? (requestedTrainerId
+            ? bundle.trainers.find((t) => t.id === requestedTrainerId && t.isActive) ?? null
+            : bundle.trainers.find((t) => t.isActive) ?? null)
+        : null;
+      if (ptPkg && !ptTrainer) {
+        return { ok: false, error: 'Please select an active trainer for the PT package.' };
+      }
+      const assignedTrainerId = ptPkg && ptTrainer
+        ? ptTrainer.id
+        : existingOngoingPt
+          ? existingOngoingPt.trainerId
+          : existingPendingPt
+            ? existingPendingPt.trainerId
+            : null;
       const startDate = nowIso.slice(0, 10);
       const endDate = calculateMembershipEndDate(startDate, plan.durationDays, 0);
 
@@ -688,11 +721,31 @@ export function GymPortalApp({
       const branchId = Number(payload.branchId ?? target.branchId);
       const branch = bundle.branches.find((b) => b.id === branchId) ?? bundle.branches.find((b) => b.id === target.branchId);
       if (!fullName || !branch) return { ok: false, error: 'Full name and valid branch are required.' };
+      const ongoingPt = getOngoingPtPurchase(memberId, bundle.ptPurchases);
+      const hasTrainerPayload = payload.assignedTrainerId !== undefined;
       const rawTrainer = payload.assignedTrainerId;
-      const assignedTrainerId =
+      const requestedTrainerId =
         rawTrainer === '' || rawTrainer === null || rawTrainer === undefined
           ? null
           : Number(rawTrainer);
+      if (!ongoingPt && requestedTrainerId !== null) {
+        return {
+          ok: false,
+          error: 'Trainer can only be assigned to a PT member. Assign a PT package first.',
+        };
+      }
+      const nextTrainer =
+        ongoingPt && requestedTrainerId !== null
+          ? bundle.trainers.find((t) => t.id === requestedTrainerId && t.isActive) ?? null
+          : null;
+      if (ongoingPt && hasTrainerPayload && requestedTrainerId !== null && !nextTrainer) {
+        return { ok: false, error: 'Selected trainer is not active or not found.' };
+      }
+      const assignedTrainerId = ongoingPt
+        ? hasTrainerPayload
+          ? requestedTrainerId
+          : target.assignedTrainerId
+        : null;
       setBundle({
         ...bundle,
         members: bundle.members.map((m) =>
@@ -724,6 +777,14 @@ export function GymPortalApp({
               }
             : m,
         ),
+        ptPurchases:
+          ongoingPt && nextTrainer
+            ? bundle.ptPurchases.map((p) =>
+                p.id === ongoingPt.id
+                  ? { ...p, trainerId: nextTrainer.id, trainerName: nextTrainer.fullName }
+                  : p,
+              )
+            : bundle.ptPurchases,
       });
       return { ok: true };
     }
@@ -756,6 +817,12 @@ export function GymPortalApp({
       const trainer = bundle.trainers.find((t) => t.id === trainerId && t.isActive);
       if (!member || !pkg || !trainer) {
         return { ok: false, error: 'Valid member, PT package, and active trainer are required.' };
+      }
+      if (getOngoingPtPurchase(member.id, bundle.ptPurchases)) {
+        return {
+          ok: false,
+          error: 'This member already has an ongoing PT package. Update that package instead.',
+        };
       }
       const startDate = nowIso.slice(0, 10);
       const gst = calculateGstInvoice({
@@ -831,6 +898,72 @@ export function GymPortalApp({
         ptPurchases: [newPurchase, ...bundle.ptPurchases],
         invoices: [newInv, ...bundle.invoices],
         payments: nextPayments,
+      });
+      return { ok: true };
+    }
+
+    if (action === 'update_ongoing_pt_package') {
+      const purchaseId = Number(payload.purchaseId);
+      const payloadMemberId = Number(payload.memberId);
+      const ongoing = purchaseId
+        ? bundle.ptPurchases.find((p) => p.id === purchaseId)
+        : payloadMemberId
+          ? getOngoingPtPurchase(payloadMemberId, bundle.ptPurchases)
+          : undefined;
+      if (!ongoing) {
+        return { ok: false, error: 'No ongoing PT package found for this member.' };
+      }
+      const memberId = ongoing.memberId;
+      const member = bundle.members.find((m) => m.id === memberId);
+      if (!member) return { ok: false, error: 'Member not found.' };
+      if (payload.cancel) {
+        setBundle({
+          ...bundle,
+          ptPurchases: bundle.ptPurchases.map((p) =>
+            p.id === ongoing.id ? { ...p, status: 'Cancelled' } : p,
+          ),
+          members: bundle.members.map((m) =>
+            m.id === memberId ? { ...m, assignedTrainerId: null } : m,
+          ),
+        });
+        return { ok: true };
+      }
+      const nextPkgId = Number(payload.ptPackageId ?? payload.packageId ?? ongoing.packageId);
+      const pkg = bundle.ptPackages.find((p) => p.id === nextPkgId);
+      const nextTrainerId = Number(payload.trainerId ?? ongoing.trainerId);
+      const trainer = bundle.trainers.find((t) => t.id === nextTrainerId && t.isActive);
+      if (!pkg || !trainer) {
+        return { ok: false, error: 'Valid PT package and active trainer are required.' };
+      }
+      const totalSessions = Math.max(1, Math.round(Number(payload.totalSessions ?? ongoing.totalSessions)));
+      const remainingSessions = Math.max(
+        0,
+        Math.min(totalSessions, Math.round(Number(payload.remainingSessions ?? ongoing.remainingSessions))),
+      );
+      const validUntil = String(payload.validUntil ?? ongoing.validUntil).trim() || ongoing.validUntil;
+      const nextStatus = remainingSessions === 0 ? 'Exhausted' : 'Active';
+      setBundle({
+        ...bundle,
+        ptPurchases: bundle.ptPurchases.map((p) =>
+          p.id === ongoing.id
+            ? {
+                ...p,
+                packageId: pkg.id,
+                packageName: pkg.name,
+                trainerId: trainer.id,
+                trainerName: trainer.fullName,
+                totalSessions,
+                remainingSessions,
+                validUntil,
+                status: nextStatus,
+              }
+            : p,
+        ),
+        members: bundle.members.map((m) =>
+          m.id === memberId
+            ? { ...m, assignedTrainerId: nextStatus === 'Active' ? trainer.id : null }
+            : m,
+        ),
       });
       return { ok: true };
     }
@@ -2406,6 +2539,7 @@ export function GymPortalApp({
               onApproveMember={(p) => runAction('approve_member', p)}
               onUpdateMember={(p) => runAction('update_member', p)}
               onAssignPtPackage={(p) => runAction('assign_pt_package', p)}
+              onUpdateOngoingPtPackage={(p) => runAction('update_ongoing_pt_package', p)}
               onResetMemberPassword={(p) => runAction('reset_member_password', p)}
               onFreezeOrRenew={(p) => runAction('freeze_or_renew_member', p)}
             />

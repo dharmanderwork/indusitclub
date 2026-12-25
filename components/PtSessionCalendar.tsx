@@ -207,9 +207,13 @@ export function PtSessionCalendar({
         </div>
       )}
 
-      <div className={mode === 'trainer' ? 'space-y-4' : 'space-y-3'}>
+      <div className={compact ? 'space-y-4' : 'grid grid-cols-1 lg:grid-cols-12 gap-5'}>
         {/* Month Grid */}
-        <div className="rounded-[14px] border border-black/[0.07] bg-white/85 p-3.5 sm:p-4">
+        <div
+          className={`${
+            compact ? '' : 'lg:col-span-7'
+          } rounded-[14px] border border-black/[0.07] bg-white/85 p-3.5 sm:p-4`}
+        >
           <div className="flex items-center justify-between mb-3">
             <h3 className="font-display text-[15px] font-semibold text-black">
               {MONTH_NAMES[viewMonth]} {viewYear}
@@ -311,7 +315,11 @@ export function PtSessionCalendar({
         </div>
 
         {/* Selected Date Detail */}
-        <div className="rounded-[14px] border border-black/[0.07] bg-white/90 p-3.5 sm:p-4">
+        <div
+          className={`${
+            compact ? '' : 'lg:col-span-5 flex flex-col'
+          } rounded-[14px] border border-black/[0.07] bg-white/90 p-3.5 sm:p-4`}
+        >
           <div className="flex items-center justify-between gap-2 pb-2 border-b border-black/[0.06]">
             <div>
               <p className="text-[11px] font-medium text-[#737373]">Selected date</p>
