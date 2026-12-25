@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import { Geist, Geist_Mono, Inter } from 'next/font/google';
+import { Barlow_Condensed, DM_Sans, Geist, Geist_Mono, Inter } from 'next/font/google';
 import { getPublicSiteData } from '@/src/db/queries.ts';
 import { resolveSiteBaseUrl } from '@/src/lib/client-config.ts';
 import './globals.css';
@@ -25,6 +25,20 @@ const geistMono = Geist_Mono({
   display: 'swap',
 });
 
+const barlowCondensed = Barlow_Condensed({
+  subsets: ['latin'],
+  weight: ['500', '600', '700'],
+  variable: '--font-athletic',
+  display: 'swap',
+});
+
+const dmSans = DM_Sans({
+  subsets: ['latin'],
+  weight: ['400', '500', '600', '700'],
+  variable: '--font-site-sans',
+  display: 'swap',
+});
+
 export async function generateMetadata(): Promise<Metadata> {
   const isBuildOrNoDb =
     !process.env.SQL_HOST || process.env.NEXT_PHASE === 'phase-production-build';
@@ -34,8 +48,8 @@ export async function generateMetadata(): Promise<Metadata> {
       const { tenant, branches } = await getPublicSiteData();
       const city = branches[0]?.city ?? 'Bengaluru';
       const baseUrl = resolveSiteBaseUrl(tenant.domain);
-      const title = `${tenant.name} — Strength, Personal Training & Fitness Studios`;
-      const description = `Join ${tenant.name} (${tenant.domain}) across ${branches.length} ${city} studios for barbell strength, 1-on-1 personal training, sports nutrition, and recovery.`;
+      const title = `${tenant.name} — Strength, CrossFit & Rooftop Yoga Gym`;
+      const description = `Train at ${tenant.name} across ${branches.length} ${city} studios: weight lifting floor, cardio & CrossFit turf, rooftop Yoga & Zumba, and certified trainers led by Vipin Chauhan.`;
 
       return {
         metadataBase: new URL(baseUrl),
@@ -53,11 +67,13 @@ export async function generateMetadata(): Promise<Metadata> {
           title,
           description,
           url: baseUrl,
+          images: [{ url: '/images/hero-gym.jpg', width: 1200, height: 675, alt: tenant.name }],
         },
         twitter: {
           card: 'summary_large_image',
           title,
           description,
+          images: ['/images/hero-gym.jpg'],
         },
       };
     } catch {
@@ -66,9 +82,9 @@ export async function generateMetadata(): Promise<Metadata> {
   }
 
   const fallbackUrl = resolveSiteBaseUrl('indusfitclub.com');
-  const fallbackTitle = 'indusfitclub — Strength, Personal Training & Fitness Studios';
+  const fallbackTitle = 'indusfitclub — Strength, CrossFit & Rooftop Yoga Gym';
   const fallbackDesc =
-    'Train across indusfitclub studios in Bengaluru with barbell strength floors, certified personal trainers, sports nutrition, and transparent INR memberships.';
+    'Premium gym led by ACE & Gold’s Gym certified founder Vipin Chauhan. Weight lifting floor, Cardio & CrossFit zone, rooftop Yoga & Zumba, and transparent memberships.';
 
   return {
     metadataBase: new URL(fallbackUrl),
@@ -83,11 +99,13 @@ export async function generateMetadata(): Promise<Metadata> {
       title: fallbackTitle,
       description: fallbackDesc,
       url: fallbackUrl,
+      images: [{ url: '/images/hero-gym.jpg', width: 1200, height: 675, alt: 'indusfitclub gym floor' }],
     },
     twitter: {
       card: 'summary_large_image',
       title: fallbackTitle,
       description: fallbackDesc,
+      images: ['/images/hero-gym.jpg'],
     },
   };
 }
@@ -96,11 +114,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html
       lang="en"
-      className={`${geist.variable} ${inter.variable} ${geistMono.variable}`}
+      className={`${geist.variable} ${inter.variable} ${geistMono.variable} ${barlowCondensed.variable} ${dmSans.variable}`}
     >
       <body
         suppressHydrationWarning
-        className="bg-white text-black font-sans antialiased selection:bg-[#2667FF]/15 selection:text-[#0550AE]"
+        className="bg-white text-black font-sans antialiased selection:bg-[#F5B800]/25 selection:text-[#09090B]"
       >
         {children}
       </body>

@@ -1,11 +1,14 @@
 import type { Metadata } from 'next';
+import Image from 'next/image';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
-import { ArrowRight, Calculator, Check, Dumbbell, Flame, Scale } from 'lucide-react';
+import { ArrowRight, Check } from 'lucide-react';
 import { getPublicSiteData } from '@/src/db/queries.ts';
 import { resolveSiteBaseUrl, safeJsonLd } from '@/src/lib/client-config.ts';
 import { calculateGstInvoice, formatInr } from '@/lib/gym-rules';
+import { FOUNDER_PROFILE, SITE_TRAINING_ZONES } from '@/lib/site-content';
 import { SiteShell } from '@/components/SiteShell';
+import { FitnessCalculators } from '@/components/FitnessCalculators';
 
 export const dynamic = 'force-dynamic';
 
@@ -13,8 +16,8 @@ export async function generateMetadata(): Promise<Metadata> {
   const { tenant, branches } = await getPublicSiteData();
   const city = branches[0]?.city ?? 'Bengaluru';
   const baseUrl = resolveSiteBaseUrl(tenant.domain);
-  const title = `${tenant.name} — Strength, Personal Training & Fitness Studios`;
-  const description = `Train at ${tenant.name} across ${branches.length} ${city} studios. Barbell strength, conditioning, certified PT coaches, BMI & macro calculators, and free trial passes.`;
+  const title = `${tenant.name} — Strength, CrossFit & Rooftop Yoga Gym`;
+  const description = `Join ${tenant.name} in ${city}: weight lifting floor, cardio & CrossFit turf, open-roof Yoga & Zumba, transparent memberships, and coaches led by ACE-certified founder Vipin Chauhan.`;
 
   return {
     title,
@@ -26,38 +29,21 @@ export async function generateMetadata(): Promise<Metadata> {
       title,
       description,
       url: baseUrl,
+      images: [{ url: '/images/hero-gym.jpg', width: 1200, height: 675, alt: tenant.name }],
     },
     twitter: {
       card: 'summary_large_image',
       title,
       description,
+      images: ['/images/hero-gym.jpg'],
     },
   };
 }
 
-const MEMBER_STORIES = [
-  {
-    name: 'Aarav Sharma',
-    role: 'Product Manager · Koramangala Member',
-    outcome: '+32 kg back squat & -4.8% body fat in 16 weeks',
-    quote:
-      'Having calibrated racks, an InBody baseline, and my coach logging every session removed all guesswork from my 6 AM workouts.',
-  },
-  {
-    name: 'Priya Krishnan',
-    role: 'Architect · Indiranagar Member',
-    outcome: 'Pain-free shoulders & 4x/week consistency for 10 months',
-    quote:
-      'Pairing kettlebell coaching with Dr. Karthik’s mobility protocol fixed my desk posture and made strength training something I genuinely look forward to.',
-  },
-  {
-    name: 'Siddharth Verma',
-    role: 'Founder · HSR Performance Lab Member',
-    outcome: '-8.5 kg fat loss while keeping lean mass in 5 months',
-    quote:
-      'Being able to train at whichever studio is closest to my meetings — with one QR pass and a practical Indian nutrition plan — changed everything.',
-  },
-];
+function getInitials(name: string): string {
+  const parts = name.replace(/^Dr\.\s*/i, '').trim().split(/\s+/);
+  return ((parts[0]?.[0] ?? '') + (parts[1]?.[0] ?? '')).toUpperCase();
+}
 
 export default async function HomePage({
   searchParams,
@@ -72,16 +58,26 @@ export default async function HomePage({
   const { tenant, branches, plans, trainers, stats } = await getPublicSiteData();
   const baseUrl = resolveSiteBaseUrl(tenant.domain);
   const city = branches[0]?.city ?? 'Bengaluru';
-  const branchCitiesSummary = branches.map((b) => b.name.replace(/\s+(Flagship|Studio|Performance Lab)$/, '')).join(', ');
   const featuredPlans = plans.slice(0, 3);
+  const featuredTrainers = trainers.slice(0, 3);
+  const branchNameById = new Map(branches.map((b) => [b.id, b.name]));
 
   const gymJsonLd = {
     '@context': 'https://schema.org',
     '@type': 'ExerciseGym',
     name: tenant.name,
     url: baseUrl,
-    description: tenant.websiteHeroSubtitle,
-    priceRange: plans[0] ? `${formatInr(plans[0].priceInr)}–${formatInr(plans[plans.length - 1]?.priceInr ?? plans[0].priceInr)}` : '₹₹',
+    image: `${baseUrl}/images/hero-gym.jpg`,
+    description:
+      'Weight lifting floor, Cardio & CrossFit zone, and open-roof Yoga & Zumba studio led by certified trainers.',
+    founder: {
+      '@type': 'Person',
+      name: FOUNDER_PROFILE.name,
+      jobTitle: FOUNDER_PROFILE.role,
+    },
+    priceRange: plans[0]
+      ? `${formatInr(plans[0].priceInr)}–${formatInr(plans[plans.length - 1]?.priceInr ?? plans[0].priceInr)}`
+      : '₹₹',
     telephone: branches[0]?.phone ?? '+91 80 4128 9001',
     address: {
       '@type': 'PostalAddress',
@@ -110,191 +106,208 @@ export default async function HomePage({
         dangerouslySetInnerHTML={{ __html: safeJsonLd(gymJsonLd) }}
       />
 
-      {/* Hero Section */}
-      <section className="mx-auto max-w-[1146px] px-4 sm:px-6 pt-12 md:pt-20 pb-14 md:pb-20">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
-          <div className="lg:col-span-7 flex flex-col justify-center">
-            <p className="text-[13px] font-medium text-[#0550AE] mb-3">
-              {city} · {tenant.websiteOfferBanner}
+      {/* Cinematic Dark & Gold Hero */}
+      <section className="relative overflow-hidden border-b border-white/[0.08]">
+        <div className="relative min-h-[540px] lg:min-h-[620px] flex items-end bg-gradient-to-br from-[#1B170E] via-[#0E0E10] to-[#09090B]">
+          <Image
+            src="/images/hero-gym.jpg"
+            alt={`${tenant.name} weight lifting floor with golden lighting`}
+            fill
+            priority
+            sizes="100vw"
+            referrerPolicy="no-referrer"
+            className="object-cover object-center"
+          />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#09090B] via-[#09090B]/68 to-[#09090B]/30" />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#09090B]/92 via-[#09090B]/48 to-transparent" />
+
+          <div className="relative z-10 mx-auto w-full max-w-[1200px] px-4 sm:px-6 pt-20 pb-14 lg:pb-18">
+            <p className="text-[13px] font-medium text-[#F5B800] mb-3">
+              {city} · Strength, CrossFit &amp; Open-Roof Studio
             </p>
-            <h1 className="font-display text-[30px] sm:text-[40px] font-semibold leading-[1.24] tracking-[-0.028em] text-black [text-wrap:balance]">
-              {tenant.websiteHeroTitle}
+            <h1 className="site-display text-[46px] sm:text-[64px] lg:text-[76px] font-bold leading-[0.98] text-[#F5F5F4] max-w-[15ch] [text-wrap:balance]">
+              Built for Serious Strength.
             </h1>
-            <p className="font-display mt-4 text-[17px] sm:text-[18px] font-medium leading-[1.56] text-[#262626] max-w-[58ch]">
-              {tenant.websiteHeroSubtitle}
+            <p className="mt-4 text-[16px] sm:text-[18px] leading-[1.58] text-[#D4D4D8] max-w-[46ch]">
+              Weight lifting floor, Cardio &amp; CrossFit turf, and open-roof Yoga &amp; Zumba—led
+              by certified coaches under one roof.
             </p>
 
-            <div className="mt-8 flex flex-wrap items-center gap-3">
+            <div className="mt-7 flex flex-wrap items-center gap-3">
               <Link
-                href="/locations#trial"
-                className="mainline-btn-primary inline-flex h-11 items-center justify-center gap-2 rounded-[12px] px-5 text-[15px] font-medium whitespace-nowrap shrink-0"
+                href="/contact#trial"
+                className="site-gold-btn inline-flex h-12 items-center justify-center gap-2 rounded-[10px] px-6 text-[15px] whitespace-nowrap shrink-0"
               >
-                Book free trial
+                Book Free Trial
                 <ArrowRight className="h-4 w-4" />
               </Link>
               <Link
-                href="/plans"
-                className="mainline-btn-outline inline-flex h-11 items-center justify-center gap-2 rounded-[12px] px-5 text-[15px] font-medium whitespace-nowrap shrink-0"
+                href="/membership"
+                className="site-outline-btn inline-flex h-12 items-center justify-center gap-2 rounded-[10px] px-6 text-[15px] whitespace-nowrap shrink-0"
               >
-                Explore memberships
+                View Memberships
               </Link>
-            </div>
-          </div>
-
-          {/* Vivid Blue Studio Locations & Hours Card */}
-          <div className="lg:col-span-5 flex">
-            <div className="mainline-featured-card w-full rounded-[16px] p-6 sm:p-8 flex flex-col justify-between">
-              <div>
-                <div className="flex items-center justify-between text-[12px] text-white/80">
-                  <span>All-access club pass</span>
-                  <span className="font-mono tabular-nums">{tenant.domain}</span>
-                </div>
-                <h2 className="font-display mt-3 text-[22px] font-semibold leading-[1.33] tracking-[-0.025em] text-white">
-                  Train across all {stats.branchCount} {city} studios with one QR pass.
-                </h2>
-                <p className="mt-2 text-[14px] leading-[1.5] text-white/85">
-                  Competition barbell floors, metabolic turf, recovery steam &amp; sauna, and
-                  in-house personal trainers open 7 days a week.
-                </p>
-              </div>
-
-              <div className="mt-6 space-y-2.5 border-t border-white/25 pt-5">
-                {branches.map((branch) => (
-                  <Link
-                    key={branch.id}
-                    href={`/locations?branch=${encodeURIComponent(branch.name)}#trial`}
-                    className="flex items-center justify-between rounded-[12px] bg-white/10 hover:bg-white/16 transition-colors px-3.5 py-2.5 border border-white/20"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-[14px] font-medium text-white truncate">{branch.name}</p>
-                      <p className="text-[12px] text-white/75 truncate">{branch.timings}</p>
-                    </div>
-                    <span className="font-mono text-[12px] text-white/90 tabular-nums shrink-0 ml-3">
-                      {branch.code}
-                    </span>
-                  </Link>
-                ))}
-              </div>
             </div>
           </div>
         </div>
 
-        {/* 4-Column Gym Proof Strip (100% Gym-Consumer Focused) */}
-        <div className="mt-12 grid grid-cols-2 lg:grid-cols-4 gap-5 border-t border-black/[0.08] pt-8">
-          <div>
-            <p className="font-display text-[24px] font-semibold tracking-[-0.025em] text-black tabular-nums">
-              {stats.branchCount} Studios
-            </p>
-            <p className="mt-1 text-[13px] text-[#737373]">{branchCitiesSummary}</p>
-          </div>
-          <div>
-            <p className="font-display text-[24px] font-semibold tracking-[-0.025em] text-black tabular-nums">
-              {plans[0] ? formatInr(plans[0].priceInr) : '₹3,499'}
-            </p>
-            <p className="mt-1 text-[13px] text-[#737373]">
-              Starting monthly flex + 18% GST invoice
-            </p>
-          </div>
-          <div>
-            <p className="font-display text-[24px] font-semibold tracking-[-0.025em] text-black tabular-nums">
-              {stats.trainerCount} Coaches
-            </p>
-            <p className="mt-1 text-[13px] text-[#737373]">
-              Certified strength coaches, dietitians &amp; physios
-            </p>
-          </div>
-          <div>
-            <p className="font-display text-[24px] font-semibold tracking-[-0.025em] text-black tabular-nums">
-              05:30 – 22:30
-            </p>
-            <p className="mt-1 text-[13px] text-[#737373]">
-              Open 7 days · InBody 570 &amp; Steam included
-            </p>
+        {/* Full-Width 4-Column Proof Strip */}
+        <div className="bg-[#0C0C0F]">
+          <div className="mx-auto max-w-[1200px] px-4 sm:px-6 py-7 grid grid-cols-2 lg:grid-cols-4 gap-6">
+            <div>
+              <p className="site-display text-[32px] font-bold leading-none text-[#F5B800] tabular-nums">
+                {stats.branchCount} {stats.branchCount === 1 ? 'Studio' : 'Studios'}
+              </p>
+              <p className="mt-1.5 text-[13px] text-[#A3A3AA]">Open 7 days · {city}</p>
+            </div>
+            <div>
+              <p className="site-display text-[32px] font-bold leading-none text-[#F5F5F4] tabular-nums">
+                {stats.trainerCount} Trainers
+              </p>
+              <p className="mt-1.5 text-[13px] text-[#A3A3AA]">Certified floor &amp; PT coaches</p>
+            </div>
+            <div>
+              <p className="site-display text-[32px] font-bold leading-none text-[#F5F5F4] tabular-nums">
+                {plans[0] ? formatInr(plans[0].priceInr) : '₹3,499'}
+              </p>
+              <p className="mt-1.5 text-[13px] text-[#A3A3AA]">Starting membership + GST</p>
+            </div>
+            <div>
+              <p className="site-display text-[32px] font-bold leading-none text-[#F5F5F4] tabular-nums">
+                8+ Years
+              </p>
+              <p className="mt-1.5 text-[13px] text-[#A3A3AA]">Founded by Vipin Chauhan</p>
+            </div>
           </div>
         </div>
       </section>
 
-      {/* 01. Training Programs Preview */}
-      <section className="border-t border-black/[0.08] py-16 md:py-24 bg-[#FAFAFA]">
-        <div className="mx-auto max-w-[1146px] px-4 sm:px-6">
-          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+      {/* 01. Three Signature Training Zones */}
+      <section className="py-16 md:py-22 bg-[#09090B]">
+        <div className="mx-auto max-w-[1200px] px-4 sm:px-6">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
             <div>
-              <p className="text-[13px] font-medium text-[#0550AE]">01. Training Programs</p>
-              <h2 className="mt-1.5 text-[26px] sm:text-[30px] font-bold leading-[1.2] tracking-[-0.02em] text-black">
-                Structured strength, conditioning, and recovery under one roof.
+              <p className="text-[13px] font-medium text-[#F5B800]">01. Training Spaces</p>
+              <h2 className="site-display mt-1 text-[38px] sm:text-[46px] font-bold leading-[1.02] text-[#F5F5F4]">
+                Three Dedicated Floors
               </h2>
             </div>
             <Link
-              href="/programs"
-              className="inline-flex items-center gap-1.5 text-[14px] font-medium text-[#2667FF] hover:underline whitespace-nowrap shrink-0"
+              href="/gallery"
+              className="inline-flex items-center gap-1.5 text-[14px] font-medium text-[#F5B800] hover:text-[#FFD447] whitespace-nowrap shrink-0"
             >
-              View all programs &amp; schedule
+              Explore Gallery
               <ArrowRight className="h-4 w-4" />
             </Link>
           </div>
 
-          <div className="mt-8 grid grid-cols-1 md:grid-cols-12 gap-4">
-            <article className="md:col-span-7 mainline-surface rounded-[16px] p-6 sm:p-8 flex flex-col justify-between">
-              <div>
-                <p className="text-[12px] font-medium text-[#737373]">Strength &amp; Hypertrophy</p>
-                <h3 className="font-display mt-2 text-[22px] font-semibold tracking-[-0.025em] text-black">
-                  Calibrated barbell bays, progressive programming, and zero floor clutter.
-                </h3>
-                <p className="mt-2.5 text-[14px] leading-[1.58] text-[#262626]">
-                  Every studio is designed around dedicated squat racks, Olympic lifting platforms,
-                  and biomechanical isolation machines so you never wait on key lifts.
-                </p>
-              </div>
+          <div className="mt-8 grid grid-cols-1 md:grid-cols-3 gap-5">
+            {SITE_TRAINING_ZONES.map((zone) => (
               <Link
-                href="/programs"
-                className="mt-6 inline-flex items-center gap-1.5 text-[14px] font-medium text-[#2667FF] hover:underline"
+                key={zone.key}
+                href="/gallery"
+                className="group site-card site-card-hover rounded-[14px] overflow-hidden flex flex-col"
               >
-                Explore strength tracks
-                <ArrowRight className="h-4 w-4" />
+                <div className="relative aspect-[4/3] w-full bg-gradient-to-br from-[#1C1910] to-[#09090B] overflow-hidden">
+                  <Image
+                    src={zone.coverSrc}
+                    alt={zone.coverAlt}
+                    fill
+                    sizes="(max-width: 768px) 100vw, 33vw"
+                    referrerPolicy="no-referrer"
+                    className="object-cover transition-transform duration-300 group-hover:scale-[1.04]"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
+                  <span className="absolute top-3.5 left-3.5 font-mono text-[12px] font-medium text-[#F5B800] tabular-nums">
+                    {zone.index}
+                  </span>
+                </div>
+                <div className="p-5">
+                  <h3 className="site-display text-[26px] font-bold leading-[1.08] text-[#F5F5F4] group-hover:text-[#F5B800] transition-colors">
+                    {zone.label}
+                  </h3>
+                  <p className="mt-1.5 text-[14px] leading-[1.5] text-[#A3A3AA]">{zone.tagline}</p>
+                </div>
               </Link>
-            </article>
+            ))}
+          </div>
+        </div>
+      </section>
 
-            <div className="md:col-span-5 grid grid-cols-1 gap-4">
-              <article className="mainline-surface rounded-[16px] p-6">
-                <p className="text-[12px] font-medium text-[#737373]">Personal Training</p>
-                <h3 className="font-display mt-1.5 text-[19px] font-semibold tracking-[-0.025em] text-black">
-                  1-on-1 Coaching &amp; InBody Tracking
-                </h3>
-                <p className="mt-1.5 text-[13px] leading-[1.5] text-[#262626]">
-                  Work directly with CSCS and ACE-certified coaches across {trainers.length}{' '}
-                  in-house specialists.
-                </p>
-              </article>
-              <article className="mainline-surface rounded-[16px] p-6">
-                <p className="text-[12px] font-medium text-[#737373]">Sports Care</p>
-                <h3 className="font-display mt-1.5 text-[19px] font-semibold tracking-[-0.025em] text-black">
-                  Nutrition &amp; Orthopedic Physio
-                </h3>
-                <p className="mt-1.5 text-[13px] leading-[1.5] text-[#262626]">
-                  Sustainable Indian macro plans and joint-rehab consultations integrated into your
-                  membership.
-                </p>
-              </article>
+      {/* 02. Founder Spotlight — Vipin Chauhan */}
+      <section className="py-16 md:py-22 bg-[#0D0D10] border-y border-white/[0.08]">
+        <div className="mx-auto max-w-[1200px] px-4 sm:px-6">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
+            <div className="lg:col-span-5">
+              <div className="relative aspect-[3/4] max-w-[420px] mx-auto lg:mx-0 rounded-[16px] overflow-hidden border border-white/[0.1] bg-gradient-to-br from-[#1C1910] to-[#09090B]">
+                <Image
+                  src={FOUNDER_PROFILE.image}
+                  alt={`${FOUNDER_PROFILE.name}, ${FOUNDER_PROFILE.role}`}
+                  fill
+                  sizes="(max-width: 1024px) 100vw, 420px"
+                  referrerPolicy="no-referrer"
+                  className="object-cover object-top"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-black/55 via-transparent to-transparent" />
+              </div>
+            </div>
+
+            <div className="lg:col-span-7">
+              <p className="text-[13px] font-medium text-[#F5B800]">02. Founder &amp; Coaching</p>
+              <h2 className="site-display mt-1 text-[42px] sm:text-[52px] font-bold leading-[1.0] text-[#F5F5F4]">
+                {FOUNDER_PROFILE.name}
+              </h2>
+              <p className="mt-2.5 text-[14px] font-medium text-[#D4D4D8]">
+                {FOUNDER_PROFILE.credentialsLine}
+              </p>
+              <p className="mt-5 text-[16px] leading-[1.65] text-[#B3B3B8] max-w-[54ch]">
+                {FOUNDER_PROFILE.summary}
+              </p>
+
+              <ul className="mt-6 space-y-2.5 text-[14px] text-[#E4E4E7]">
+                {FOUNDER_PROFILE.philosophy.map((point) => (
+                  <li key={point} className="flex items-start gap-2.5">
+                    <Check className="h-4 w-4 text-[#F5B800] shrink-0 mt-1" />
+                    <span>{point}</span>
+                  </li>
+                ))}
+              </ul>
+
+              <div className="mt-8 flex flex-wrap items-center gap-3">
+                <Link
+                  href="/about"
+                  className="site-outline-btn inline-flex h-11 items-center gap-2 rounded-[10px] px-5 text-[14px]"
+                >
+                  Read Our Story
+                  <ArrowRight className="h-4 w-4" />
+                </Link>
+                <Link
+                  href="/trainers"
+                  className="text-[14px] font-medium text-[#F5B800] hover:text-[#FFD447] px-2 py-2"
+                >
+                  Meet All Trainers
+                </Link>
+              </div>
             </div>
           </div>
         </div>
       </section>
 
-      {/* 02. Membership Plans Preview */}
-      <section className="border-t border-black/[0.08] py-16 md:py-24 bg-white">
-        <div className="mx-auto max-w-[1146px] px-4 sm:px-6">
-          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+      {/* 03. Live DB Memberships Preview */}
+      <section className="py-16 md:py-22 bg-[#09090B]">
+        <div className="mx-auto max-w-[1200px] px-4 sm:px-6">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
             <div>
-              <p className="text-[13px] font-medium text-[#0550AE]">02. Membership Plans</p>
-              <h2 className="mt-1.5 text-[26px] sm:text-[30px] font-bold leading-[1.2] tracking-[-0.02em] text-black">
-                Clear INR memberships with zero hidden fees.
+              <p className="text-[13px] font-medium text-[#F5B800]">03. Memberships</p>
+              <h2 className="site-display mt-1 text-[38px] sm:text-[46px] font-bold leading-[1.02] text-[#F5F5F4]">
+                Transparent INR Plans
               </h2>
             </div>
             <Link
-              href="/plans"
-              className="inline-flex items-center gap-1.5 text-[14px] font-medium text-[#2667FF] hover:underline whitespace-nowrap shrink-0"
+              href="/membership"
+              className="inline-flex items-center gap-1.5 text-[14px] font-medium text-[#F5B800] hover:text-[#FFD447] whitespace-nowrap shrink-0"
             >
-              Compare all plans &amp; PT packs
+              Compare All Plans
               <ArrowRight className="h-4 w-4" />
             </Link>
           </div>
@@ -309,45 +322,42 @@ export default async function HomePage({
               return (
                 <article
                   key={plan.id}
-                  className={`rounded-[16px] p-6 flex flex-col justify-between ${
-                    featured ? 'mainline-surface ring-2 ring-[#2667FF]' : 'mainline-surface'
+                  className={`rounded-[14px] p-6 flex flex-col justify-between ${
+                    featured ? 'site-featured-gold' : 'site-card'
                   }`}
                 >
                   <div>
-                    <div className="flex items-center justify-between text-[12px] text-[#737373]">
-                      <span>{plan.planType}</span>
+                    <div className="flex items-center justify-between text-[12px] text-[#A3A3AA]">
+                      <span className={featured ? 'text-[#F5B800] font-medium' : ''}>
+                        {plan.planType}
+                      </span>
                       <span>{plan.branchScope}</span>
                     </div>
-                    <h3 className="font-display mt-2 text-[20px] font-semibold tracking-[-0.025em] text-black">
+                    <h3 className="site-display mt-2 text-[28px] font-bold leading-[1.05] text-[#F5F5F4]">
                       {plan.name}
                     </h3>
-                    <div className="mt-3 flex items-baseline gap-1.5">
-                      <span className="font-display text-[28px] font-semibold text-black tabular-nums">
+                    <div className="mt-4 flex items-baseline gap-1.5">
+                      <span className="site-display text-[40px] font-bold leading-none text-[#F5F5F4] tabular-nums">
                         {formatInr(plan.priceInr)}
                       </span>
-                      <span className="text-[12px] text-[#737373]">/ {plan.durationDays} days</span>
+                      <span className="text-[13px] text-[#8C8C94]">/ {plan.durationDays} days</span>
                     </div>
-                    <p className="mt-1 text-[12px] text-[#24292F] tabular-nums">
+                    <p className="mt-1.5 text-[12px] text-[#A3A3AA] tabular-nums">
+                      {plan.joiningFeeInr > 0 ? `+ ${formatInr(plan.joiningFeeInr)} joining · ` : ''}
                       {formatInr(gst.totalInr)} incl. {plan.taxRate}% GST
                     </p>
-                    <div className="mt-4 space-y-2 border-t border-black/[0.08] pt-4 text-[13px] text-[#262626]">
-                      <p className="flex items-start gap-2">
-                        <Check className="h-4 w-4 text-[#2667FF] shrink-0 mt-0.5" />
-                        <span>{plan.accessRules}</span>
-                      </p>
-                      <p className="flex items-start gap-2">
-                        <Check className="h-4 w-4 text-[#2667FF] shrink-0 mt-0.5" />
-                        <span>{plan.addons}</span>
-                      </p>
-                    </div>
+                    <p className="mt-4 pt-4 border-t border-white/[0.08] text-[13px] leading-[1.55] text-[#C4C4C9]">
+                      {plan.accessRules}
+                    </p>
                   </div>
+
                   <Link
-                    href={`/locations?plan=${encodeURIComponent(plan.name)}#trial`}
-                    className={`mt-6 inline-flex h-10 w-full items-center justify-center rounded-[12px] text-[14px] font-medium ${
-                      featured ? 'mainline-btn-primary' : 'mainline-btn-outline'
+                    href={`/contact?plan=${encodeURIComponent(plan.name)}#trial`}
+                    className={`mt-6 inline-flex h-11 w-full items-center justify-center rounded-[10px] text-[14px] ${
+                      featured ? 'site-gold-btn' : 'site-outline-btn'
                     }`}
                   >
-                    Select {plan.planType.toLowerCase()} plan
+                    Join {plan.planType}
                   </Link>
                 </article>
               );
@@ -356,114 +366,104 @@ export default async function HomePage({
         </div>
       </section>
 
-      {/* 03. Free Fitness Calculators Spotlight */}
-      <section className="border-t border-black/[0.08] py-16 md:py-24 bg-[#FAFAFA]">
-        <div className="mx-auto max-w-[1146px] px-4 sm:px-6">
-          <div className="mainline-surface rounded-[16px] p-6 sm:p-10 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-            <div className="lg:col-span-6">
-              <p className="text-[13px] font-medium text-[#0550AE]">03. Free Training Tools</p>
-              <h2 className="mt-1.5 text-[26px] sm:text-[30px] font-bold leading-[1.2] tracking-[-0.02em] text-black">
-                Calculate your BMI, daily calories, macros, and 1-rep max.
-              </h2>
-              <p className="mt-3 text-[14px] leading-[1.6] text-[#262626]">
-                Dial in your nutrition and training loads before stepping onto the floor. Built with
-                South Asian BMI cutoffs, Mifflin-St Jeor calorie equations, and Epley strength zones.
-              </p>
+      {/* 04. Live DB Trainers Preview */}
+      {featuredTrainers.length > 0 && (
+        <section className="py-16 md:py-22 bg-[#0D0D10] border-t border-white/[0.08]">
+          <div className="mx-auto max-w-[1200px] px-4 sm:px-6">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+              <div>
+                <p className="text-[13px] font-medium text-[#F5B800]">04. Coaching Team</p>
+                <h2 className="site-display mt-1 text-[38px] sm:text-[46px] font-bold leading-[1.02] text-[#F5F5F4]">
+                  Certified Floor Trainers
+                </h2>
+              </div>
               <Link
-                href="/calculators"
-                className="mt-6 mainline-btn-primary inline-flex h-11 items-center justify-center gap-2 rounded-[12px] px-5 text-[15px] font-medium"
+                href="/trainers"
+                className="inline-flex items-center gap-1.5 text-[14px] font-medium text-[#F5B800] hover:text-[#FFD447] whitespace-nowrap shrink-0"
               >
-                <Calculator className="h-4 w-4" />
-                Open fitness calculators
+                All {trainers.length} Trainers
                 <ArrowRight className="h-4 w-4" />
               </Link>
             </div>
 
-            <div className="lg:col-span-6 grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-              <Link
-                href="/calculators"
-                className="rounded-[14px] border border-black/[0.08] bg-[#FAFAFA] hover:border-[#2667FF] transition-colors p-4"
-              >
-                <Scale className="h-5 w-5 text-[#2667FF]" />
-                <p className="font-display mt-3 text-[16px] font-semibold text-black">
-                  BMI &amp; Ideal Weight
-                </p>
-                <p className="mt-1 text-[12px] text-[#737373]">
-                  Metric &amp; Imperial with ICMR healthy bands.
-                </p>
-              </Link>
-              <Link
-                href="/calculators"
-                className="rounded-[14px] border border-black/[0.08] bg-[#FAFAFA] hover:border-[#2667FF] transition-colors p-4"
-              >
-                <Flame className="h-5 w-5 text-[#2667FF]" />
-                <p className="font-display mt-3 text-[16px] font-semibold text-black">
-                  Calories &amp; Macros
-                </p>
-                <p className="mt-1 text-[12px] text-[#737373]">
-                  Fat loss, maintain, or lean bulk protein targets.
-                </p>
-              </Link>
-              <Link
-                href="/calculators"
-                className="rounded-[14px] border border-black/[0.08] bg-[#FAFAFA] hover:border-[#2667FF] transition-colors p-4"
-              >
-                <Dumbbell className="h-5 w-5 text-[#2667FF]" />
-                <p className="font-display mt-3 text-[16px] font-semibold text-black">
-                  1RM Strength Zones
-                </p>
-                <p className="mt-1 text-[12px] text-[#737373]">
-                  Plate-rounded working weights for every rep range.
-                </p>
-              </Link>
+            <div className="mt-8 grid grid-cols-1 md:grid-cols-3 gap-5">
+              {featuredTrainers.map((person) => (
+                <article
+                  key={person.id}
+                  className="site-card site-card-hover rounded-[14px] p-6 flex flex-col justify-between"
+                >
+                  <div>
+                    <div className="flex items-center gap-3.5">
+                      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[10px] bg-[#F5B800]/14 border border-[#F5B800]/30 site-display text-[20px] font-bold text-[#F5B800]">
+                        {getInitials(person.fullName)}
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="site-display text-[24px] font-bold leading-none text-[#F5F5F4] truncate">
+                          {person.fullName}
+                        </h3>
+                        <p className="mt-1 text-[12px] text-[#A3A3AA] truncate">
+                          {person.roleType} · {branchNameById.get(person.branchId) ?? city}
+                        </p>
+                      </div>
+                    </div>
+                    <p className="mt-4 text-[14px] font-medium text-[#F5F5F4]">
+                      {person.speciality}
+                    </p>
+                    <p className="mt-1.5 text-[13px] text-[#8C8C94] line-clamp-2">
+                      {person.certifications}
+                    </p>
+                  </div>
+                  <p className="mt-4 pt-3 border-t border-white/[0.08] text-[12px] text-[#A3A3AA]">
+                    {person.availability}
+                  </p>
+                </article>
+              ))}
             </div>
           </div>
+        </section>
+      )}
+
+      {/* 05. Interactive Fitness Calculator Right on Home */}
+      <section className="py-16 md:py-22 bg-[#09090B] border-t border-white/[0.08]">
+        <div className="mx-auto max-w-[1200px] px-4 sm:px-6">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
+            <div>
+              <p className="text-[13px] font-medium text-[#F5B800]">05. Fitness Calculator</p>
+              <h2 className="site-display mt-1 text-[38px] sm:text-[46px] font-bold leading-[1.02] text-[#F5F5F4]">
+                BMI, Calories &amp; 1RM Strength
+              </h2>
+            </div>
+            <Link
+              href="/calculators"
+              className="inline-flex items-center gap-1.5 text-[14px] font-medium text-[#F5B800] hover:text-[#FFD447] whitespace-nowrap shrink-0"
+            >
+              Full Calculator Page
+              <ArrowRight className="h-4 w-4" />
+            </Link>
+          </div>
+
+          <FitnessCalculators tenantName={tenant.name} />
         </div>
       </section>
 
-      {/* 04. Member Stories & Final Trial CTA */}
-      <section className="border-t border-black/[0.08] py-16 md:py-24 bg-white">
-        <div className="mx-auto max-w-[1146px] px-4 sm:px-6">
-          <p className="text-[13px] font-medium text-[#0550AE]">04. Member Results</p>
-          <h2 className="mt-1.5 text-[26px] sm:text-[30px] font-bold leading-[1.2] tracking-[-0.02em] text-black">
-            Measured progress from {tenant.name} members.
-          </h2>
-
-          <div className="mt-8 grid grid-cols-1 md:grid-cols-3 gap-4">
-            {MEMBER_STORIES.map((story) => (
-              <article
-                key={story.name}
-                className="mainline-surface rounded-[16px] p-6 flex flex-col justify-between"
-              >
-                <div>
-                  <p className="text-[13px] font-semibold text-[#0550AE]">{story.outcome}</p>
-                  <p className="mt-3 text-[14px] leading-[1.6] text-[#262626]">
-                    &ldquo;{story.quote}&rdquo;
-                  </p>
-                </div>
-                <div className="mt-5 border-t border-black/[0.08] pt-3">
-                  <p className="text-[14px] font-semibold text-black">{story.name}</p>
-                  <p className="text-[12px] text-[#737373]">{story.role}</p>
-                </div>
-              </article>
-            ))}
-          </div>
-
-          <div className="mt-12 mainline-featured-card rounded-[16px] p-8 sm:p-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
+      {/* Final Conversion CTA */}
+      <section className="py-16 bg-[#0D0D10] border-t border-white/[0.08]">
+        <div className="mx-auto max-w-[1200px] px-4 sm:px-6">
+          <div className="site-featured-gold rounded-[16px] p-8 sm:p-12 flex flex-col md:flex-row md:items-center justify-between gap-6">
             <div>
-              <h2 className="font-display text-[24px] sm:text-[28px] font-semibold tracking-[-0.025em] text-white">
-                Experience {tenant.name} with a complimentary studio trial.
+              <h2 className="site-display text-[36px] sm:text-[44px] font-bold leading-[1.02] text-[#F5F5F4]">
+                Ready for Your First Session?
               </h2>
-              <p className="mt-2 text-[14px] text-white/85 max-w-[56ch]">
-                Includes full floor access, a guided walkthrough of your nearest studio, and a
-                baseline InBody 570 scan.
+              <p className="mt-2 text-[15px] text-[#C4C4C9] max-w-[46ch]">
+                Claim a complimentary trial pass across our Weight Lifting, CrossFit, and open-roof
+                Yoga &amp; Zumba spaces.
               </p>
             </div>
             <Link
-              href="/locations#trial"
-              className="inline-flex h-11 items-center justify-center gap-2 rounded-[12px] bg-white px-5 text-[15px] font-medium text-[#0550AE] hover:bg-white/95 transition-colors whitespace-nowrap shrink-0"
+              href="/contact#trial"
+              className="site-gold-btn inline-flex h-12 items-center justify-center gap-2 rounded-[10px] px-6 text-[15px] whitespace-nowrap shrink-0"
             >
-              Book free trial
+              Book Free Trial
               <ArrowRight className="h-4 w-4" />
             </Link>
           </div>

@@ -44,7 +44,7 @@ export function FreeTrialForm({
       return;
     }
     if (phone.replace(/\D/g, '').length < 10) {
-      setFormError('Please enter a valid 10-digit Indian mobile number.');
+      setFormError('Please enter a valid 10-digit mobile number.');
       return;
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
@@ -71,7 +71,7 @@ export function FreeTrialForm({
         setFormError(data.error ?? 'Could not submit your trial request. Please retry.');
       } else {
         setFormSuccess(
-          `Free trial pass reserved for ${fullName.trim()} at ${preferredBranch}. Our ${tenantName} team will confirm your studio slot shortly.`,
+          `Free trial reserved for ${fullName.trim()} at ${preferredBranch}. Our ${tenantName} team will confirm shortly.`,
         );
         setFullName('');
         setPhone('');
@@ -79,7 +79,7 @@ export function FreeTrialForm({
         setNotes('');
       }
     } catch {
-      setFormError('Network error submitting your enquiry. Please try again.');
+      setFormError('Network error submitting your request. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -88,14 +88,14 @@ export function FreeTrialForm({
   return (
     <form
       onSubmit={handleSubmit}
-      className="mainline-surface rounded-[16px] p-6 sm:p-8 space-y-4"
+      className="site-card rounded-[16px] p-6 sm:p-8 space-y-4"
       noValidate
     >
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div>
           <label
             htmlFor="enquiry-name"
-            className="block text-[13px] font-medium text-[#24292F] mb-1.5"
+            className="block text-[13px] font-medium text-[#D4D4D8] mb-1.5"
           >
             Full name
           </label>
@@ -106,13 +106,13 @@ export function FreeTrialForm({
             value={fullName}
             onChange={(e) => setFullName(e.target.value)}
             placeholder="e.g. Vikram Shenoy"
-            className="w-full h-11 rounded-[12px] border border-black/15 bg-white px-3.5 text-[14px] text-black placeholder:text-[#737373] focus:border-[#2667FF] focus:outline-none"
+            className="site-input"
           />
         </div>
         <div>
           <label
             htmlFor="enquiry-phone"
-            className="block text-[13px] font-medium text-[#24292F] mb-1.5"
+            className="block text-[13px] font-medium text-[#D4D4D8] mb-1.5"
           >
             Mobile number
           </label>
@@ -123,7 +123,7 @@ export function FreeTrialForm({
             value={phone}
             onChange={(e) => setPhone(e.target.value)}
             placeholder="+91 98450 00000"
-            className="w-full h-11 rounded-[12px] border border-black/15 bg-white px-3.5 text-[14px] text-black placeholder:text-[#737373] focus:border-[#2667FF] focus:outline-none"
+            className="site-input"
           />
         </div>
       </div>
@@ -132,7 +132,7 @@ export function FreeTrialForm({
         <div>
           <label
             htmlFor="enquiry-email"
-            className="block text-[13px] font-medium text-[#24292F] mb-1.5"
+            className="block text-[13px] font-medium text-[#D4D4D8] mb-1.5"
           >
             Email address
           </label>
@@ -143,13 +143,13 @@ export function FreeTrialForm({
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="you@example.in"
-            className="w-full h-11 rounded-[12px] border border-black/15 bg-white px-3.5 text-[14px] text-black placeholder:text-[#737373] focus:border-[#2667FF] focus:outline-none"
+            className="site-input"
           />
         </div>
         <div>
           <label
             htmlFor="enquiry-branch"
-            className="block text-[13px] font-medium text-[#24292F] mb-1.5"
+            className="block text-[13px] font-medium text-[#D4D4D8] mb-1.5"
           >
             Preferred studio
           </label>
@@ -157,7 +157,7 @@ export function FreeTrialForm({
             id="enquiry-branch"
             value={preferredBranch}
             onChange={(e) => setPreferredBranch(e.target.value)}
-            className="w-full h-11 rounded-[12px] border border-black/15 bg-white px-3.5 text-[14px] text-black focus:border-[#2667FF] focus:outline-none"
+            className="site-input"
           >
             {branches.map((b) => (
               <option key={b.id} value={b.name}>
@@ -171,15 +171,15 @@ export function FreeTrialForm({
       <div>
         <label
           htmlFor="enquiry-plan"
-          className="block text-[13px] font-medium text-[#24292F] mb-1.5"
+          className="block text-[13px] font-medium text-[#D4D4D8] mb-1.5"
         >
-          What are you interested in?
+          Interested in
         </label>
         <select
           id="enquiry-plan"
           value={interestedPlan}
           onChange={(e) => setInterestedPlan(e.target.value)}
-          className="w-full h-11 rounded-[12px] border border-black/15 bg-white px-3.5 text-[14px] text-black focus:border-[#2667FF] focus:outline-none"
+          className="site-input"
         >
           {plans.map((p) => (
             <option key={p.id} value={p.name}>
@@ -188,31 +188,31 @@ export function FreeTrialForm({
           ))}
           <option value="Complimentary Day Pass">Complimentary Day Pass</option>
           <option value="Personal Training Assessment">Personal Training Assessment</option>
-          <option value="Nutrition / Physio Consultation">Nutrition / Physio Consultation</option>
+          <option value="Rooftop Yoga & Zumba Trial">Rooftop Yoga &amp; Zumba Trial</option>
         </select>
       </div>
 
       <div>
         <label
           htmlFor="enquiry-notes"
-          className="block text-[13px] font-medium text-[#24292F] mb-1.5"
+          className="block text-[13px] font-medium text-[#D4D4D8] mb-1.5"
         >
-          Goals or preferred visit time (optional)
+          Goals or preferred timing (optional)
         </label>
         <textarea
           id="enquiry-notes"
           rows={2}
           value={notes}
           onChange={(e) => setNotes(e.target.value)}
-          placeholder="Morning strength training, fat loss coaching, InBody scan..."
-          className="w-full rounded-[12px] border border-black/15 bg-white px-3.5 py-2.5 text-[14px] text-black placeholder:text-[#737373] focus:border-[#2667FF] focus:outline-none"
+          placeholder="Fat loss, strength training, evening CrossFit, rooftop Yoga..."
+          className="site-input !py-2.5 !min-h-[76px]"
         />
       </div>
 
       {formError && (
         <p
           role="alert"
-          className="rounded-[10px] bg-red-50 px-3.5 py-2.5 text-[13px] font-medium text-[#DC2626]"
+          className="rounded-[10px] border border-red-500/35 bg-red-500/12 px-3.5 py-2.5 text-[13px] font-medium text-red-300"
         >
           {formError}
         </p>
@@ -221,7 +221,7 @@ export function FreeTrialForm({
       {formSuccess && (
         <p
           role="status"
-          className="rounded-[10px] bg-emerald-50 px-3.5 py-2.5 text-[13px] font-medium text-[#16A34A]"
+          className="rounded-[10px] border border-emerald-500/35 bg-emerald-500/12 px-3.5 py-2.5 text-[13px] font-medium text-emerald-300"
         >
           {formSuccess}
         </p>
@@ -230,9 +230,9 @@ export function FreeTrialForm({
       <button
         type="submit"
         disabled={submitting}
-        className="mainline-btn-primary inline-flex h-11 w-full sm:w-auto items-center justify-center gap-2 rounded-[12px] px-6 text-[15px] font-medium disabled:opacity-60"
+        className="site-gold-btn inline-flex h-12 w-full sm:w-auto items-center justify-center gap-2 rounded-[10px] px-7 text-[15px] disabled:opacity-60"
       >
-        {submitting ? 'Booking your pass...' : 'Book free trial pass'}
+        {submitting ? 'Booking...' : 'Book Free Trial'}
         <ArrowRight className="h-4 w-4" />
       </button>
     </form>

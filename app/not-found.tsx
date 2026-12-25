@@ -1,34 +1,33 @@
 import Link from 'next/link';
-import { ArrowLeft } from 'lucide-react';
+import { ArrowRight } from 'lucide-react';
 
 export default function NotFound() {
   return (
-    <div className="min-h-screen bg-white text-black flex flex-col items-center justify-center px-6 py-16">
-      <div className="max-w-md w-full text-center space-y-4">
-        <p className="font-mono text-[13px] font-medium text-[#0550AE]">404</p>
-        <h1 className="font-display text-[28px] font-semibold tracking-[-0.025em] text-black">
-          Page not found
+    <main className="site-theme min-h-screen flex items-center justify-center px-6 py-20">
+      <div className="max-w-md text-center">
+        <p className="font-mono text-[13px] font-medium text-[#F5B800]">404</p>
+        <h1 className="site-display mt-2 text-[46px] font-bold leading-none text-[#F5F5F4]">
+          Page Not Found
         </h1>
-        <p className="text-[14px] leading-[1.55] text-[#262626]">
-          The page you are looking for has moved or does not exist. Return to the home page to
-          explore studio programs, memberships, and fitness calculators.
+        <p className="mt-3 text-[15px] text-[#A3A3AA]">
+          The page you are looking for moved or no longer exists.
         </p>
-        <div className="pt-2 flex items-center justify-center gap-3">
+        <div className="mt-7 flex items-center justify-center gap-3">
           <Link
             href="/"
-            className="mainline-btn-primary inline-flex h-10 items-center justify-center gap-2 rounded-[12px] px-4 text-[14px] font-medium"
+            className="site-gold-btn inline-flex h-11 items-center gap-2 rounded-[10px] px-5 text-[14px]"
           >
-            <ArrowLeft className="h-4 w-4" />
-            Back to home
+            Back Home
+            <ArrowRight className="h-4 w-4" />
           </Link>
           <Link
-            href="/portal"
-            className="mainline-btn-outline inline-flex h-10 items-center justify-center rounded-[12px] px-4 text-[14px] font-medium"
+            href="/contact"
+            className="site-outline-btn inline-flex h-11 items-center rounded-[10px] px-5 text-[14px]"
           >
-            Member Login
+            Contact
           </Link>
         </div>
       </div>
-    </div>
+    </main>
   );
 }

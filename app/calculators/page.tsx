@@ -9,13 +9,19 @@ export const dynamic = 'force-dynamic';
 export async function generateMetadata(): Promise<Metadata> {
   const { tenant } = await getPublicSiteData();
   const baseUrl = resolveSiteBaseUrl(tenant.domain);
-  const title = `Free BMI, Calorie, Macro & 1RM Strength Calculators`;
-  const description = `Use ${tenant.name}'s free fitness calculators to estimate BMI with South Asian cutoffs, daily BMR/TDEE calories & macros, and 1-rep max lifting zones.`;
+  const title = `BMI, Calorie, Macro & 1RM Strength Calculators`;
+  const description = `Use ${tenant.name}'s free dark-mode fitness calculators for South Asian BMI, daily BMR/TDEE calories & macros, and 1-rep max strength load zones.`;
+
   return {
     title,
     description,
     alternates: { canonical: `${baseUrl}/calculators` },
-    openGraph: { title: `${title} | ${tenant.name}`, description, url: `${baseUrl}/calculators` },
+    openGraph: {
+      type: 'website',
+      title: `${title} | ${tenant.name}`,
+      description,
+      url: `${baseUrl}/calculators`,
+    },
   };
 }
 
@@ -32,11 +38,7 @@ export default async function CalculatorsPage() {
     operatingSystem: 'All',
     description:
       'Interactive BMI & Ideal Weight, Daily Calorie (BMR/TDEE) & Macro Split, and 1-Rep Max (1RM) Strength Zone calculators.',
-    offers: {
-      '@type': 'Offer',
-      price: '0',
-      priceCurrency: 'INR',
-    },
+    offers: { '@type': 'Offer', price: '0', priceCurrency: 'INR' },
   };
 
   return (
@@ -45,15 +47,15 @@ export default async function CalculatorsPage() {
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: safeJsonLd(appJsonLd) }}
       />
-      <section className="mx-auto max-w-[1146px] px-4 sm:px-6 pt-12 md:pt-16 pb-16 md:pb-24">
+      <section className="mx-auto max-w-[1200px] px-4 sm:px-6 pt-12 md:pt-16 pb-16 md:pb-24">
         <div className="max-w-2xl mb-10">
-          <p className="text-[13px] font-medium text-[#0550AE]">Free Fitness Tools</p>
-          <h1 className="font-display mt-2 text-[30px] sm:text-[38px] font-semibold leading-[1.24] tracking-[-0.028em] text-black [text-wrap:balance]">
-            Fitness, Nutrition &amp; Strength Calculators.
+          <p className="text-[13px] font-medium text-[#F5B800]">Free Training Tools</p>
+          <h1 className="site-display mt-1.5 text-[44px] sm:text-[56px] font-bold leading-[0.98] text-[#F5F5F4] [text-wrap:balance]">
+            Fitness &amp; Strength Calculators.
           </h1>
-          <p className="mt-3 text-[16px] leading-[1.58] text-[#262626]">
-            Calculate your BMI, daily calorie and protein targets, and plate-rounded 1RM training
-            loads in seconds.
+          <p className="mt-3 text-[16px] leading-[1.58] text-[#B3B3B8]">
+            Calculate BMI, daily calories &amp; protein macros, and plate-rounded 1RM loads in
+            seconds.
           </p>
         </div>
 

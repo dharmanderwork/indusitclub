@@ -11,45 +11,55 @@ interface SiteShellProps {
   children: React.ReactNode;
 }
 
-const NAV_LINKS = [
-  { href: '/programs', label: 'Programs' },
-  { href: '/plans', label: 'Plans' },
+const HEADER_NAV_LINKS = [
+  { href: '/about', label: 'About' },
+  { href: '/membership', label: 'Membership' },
+  { href: '/gallery', label: 'Gallery' },
   { href: '/trainers', label: 'Trainers' },
-  { href: '/calculators', label: 'Calculators' },
-  { href: '/locations', label: 'Locations' },
+  { href: '/contact', label: 'Contact' },
 ];
 
 export function SiteShell({ tenant, children }: SiteShellProps) {
   const pathname = usePathname();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
+  const isActive = (href: string) => {
+    if (href === '/membership' && (pathname === '/membership' || pathname === '/plans')) {
+      return true;
+    }
+    if (href === '/contact' && (pathname === '/contact' || pathname === '/locations')) {
+      return true;
+    }
+    return pathname === href;
+  };
+
   return (
-    <div className="min-h-screen bg-white text-black flex flex-col">
+    <div className="site-theme min-h-screen flex flex-col">
       {/* Strict 3-Zone Top Bar Contract */}
-      <header className="sticky top-0 z-30 bg-white/92 backdrop-blur-md border-b border-black/[0.08]">
-        <div className="mx-auto flex h-[60px] md:h-16 max-w-[1146px] items-center justify-between gap-8 px-4 sm:px-6">
+      <header className="sticky top-0 z-40 bg-[#09090B]/92 backdrop-blur-md border-b border-white/[0.08]">
+        <div className="mx-auto flex h-16 max-w-[1200px] items-center justify-between gap-8 px-4 sm:px-6">
           <Link
             href="/"
-            className="font-display text-[20px] font-semibold tracking-[-0.025em] text-black whitespace-nowrap shrink-0"
+            className="site-display text-[26px] font-bold tracking-[0.02em] text-[#F5F5F4] hover:text-[#F5B800] transition-colors whitespace-nowrap shrink-0"
           >
             {tenant.name}
           </Link>
 
           <nav
             aria-label="Primary website navigation"
-            className="hidden md:flex items-center gap-7 text-[14px] font-medium text-[#24292F]"
+            className="hidden md:flex items-center gap-7 text-[14px] font-medium text-[#B3B3B8]"
           >
-            {NAV_LINKS.map((item) => {
-              const active = pathname === item.href;
+            {HEADER_NAV_LINKS.map((item) => {
+              const active = isActive(item.href);
               return (
                 <Link
                   key={item.href}
                   href={item.href}
                   aria-current={active ? 'page' : undefined}
-                  className={`transition-colors duration-150 whitespace-nowrap shrink-0 ${
+                  className={`py-1 transition-colors duration-150 whitespace-nowrap shrink-0 ${
                     active
-                      ? 'text-[#2667FF] font-semibold'
-                      : 'text-[#24292F] hover:text-black hover:underline underline-offset-4'
+                      ? 'text-[#F5B800] border-b border-[#F5B800]'
+                      : 'text-[#C4C4C9] hover:text-[#F5F5F4] hover:underline underline-offset-8 decoration-[#F5B800]/70'
                   }`}
                 >
                   {item.label}
@@ -58,13 +68,13 @@ export function SiteShell({ tenant, children }: SiteShellProps) {
             })}
           </nav>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
             <Link
               href="/portal"
-              className="mainline-btn-primary inline-flex h-10 items-center justify-center gap-1.5 rounded-[12px] px-4 text-[14px] font-medium whitespace-nowrap shrink-0"
+              className="site-gold-btn inline-flex h-10 items-center justify-center gap-1.5 rounded-[10px] px-4 text-[13px] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5B800] focus-visible:ring-offset-2 focus-visible:ring-offset-[#09090B]"
             >
               Member Login
-              <ArrowRight className="h-4 w-4" />
+              <ArrowRight className="h-3.5 w-3.5" />
             </Link>
 
             <button
@@ -72,7 +82,7 @@ export function SiteShell({ tenant, children }: SiteShellProps) {
               onClick={() => setMobileMenuOpen((prev) => !prev)}
               aria-expanded={mobileMenuOpen}
               aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
-              className="md:hidden inline-flex h-10 w-10 items-center justify-center rounded-[12px] mainline-btn-outline"
+              className="md:hidden inline-flex h-10 w-10 items-center justify-center rounded-[10px] site-outline-btn"
             >
               {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
             </button>
@@ -83,26 +93,30 @@ export function SiteShell({ tenant, children }: SiteShellProps) {
         {mobileMenuOpen && (
           <nav
             aria-label="Mobile website navigation"
-            className="md:hidden border-t border-black/[0.08] bg-white px-4 py-3 space-y-1"
+            className="md:hidden border-t border-white/[0.08] bg-[#0C0C0F] px-4 py-3 space-y-1"
           >
             <Link
               href="/"
               onClick={() => setMobileMenuOpen(false)}
               className={`block rounded-[10px] px-3 py-2.5 text-[15px] font-medium ${
-                pathname === '/' ? 'bg-[#2667FF]/10 text-[#2667FF]' : 'text-[#24292F]'
+                pathname === '/'
+                  ? 'bg-[#F5B800]/12 text-[#F5B800]'
+                  : 'text-[#D4D4D8] hover:text-white'
               }`}
             >
               Home
             </Link>
-            {NAV_LINKS.map((item) => {
-              const active = pathname === item.href;
+            {HEADER_NAV_LINKS.map((item) => {
+              const active = isActive(item.href);
               return (
                 <Link
                   key={item.href}
                   href={item.href}
                   onClick={() => setMobileMenuOpen(false)}
                   className={`block rounded-[10px] px-3 py-2.5 text-[15px] font-medium ${
-                    active ? 'bg-[#2667FF]/10 text-[#2667FF]' : 'text-[#24292F]'
+                    active
+                      ? 'bg-[#F5B800]/12 text-[#F5B800]'
+                      : 'text-[#D4D4D8] hover:text-white'
                   }`}
                 >
                   {item.label}
@@ -110,11 +124,22 @@ export function SiteShell({ tenant, children }: SiteShellProps) {
               );
             })}
             <Link
-              href="/locations#trial"
+              href="/calculators"
               onClick={() => setMobileMenuOpen(false)}
-              className="mt-2 flex h-11 w-full items-center justify-center rounded-[12px] mainline-btn-outline text-[14px] font-medium"
+              className={`block rounded-[10px] px-3 py-2.5 text-[15px] font-medium ${
+                pathname === '/calculators'
+                  ? 'bg-[#F5B800]/12 text-[#F5B800]'
+                  : 'text-[#D4D4D8] hover:text-white'
+              }`}
             >
-              Book free trial
+              Calculators
+            </Link>
+            <Link
+              href="/contact#trial"
+              onClick={() => setMobileMenuOpen(false)}
+              className="mt-2 flex h-11 w-full items-center justify-center rounded-[10px] site-outline-btn text-[14px]"
+            >
+              Book Free Trial
             </Link>
           </nav>
         )}
@@ -122,119 +147,107 @@ export function SiteShell({ tenant, children }: SiteShellProps) {
 
       <main className="flex-1">{children}</main>
 
-      {/* Clean Editorial Gym Footer */}
-      <footer className="border-t border-black/[0.08] bg-[#FAFAFA] py-12">
-        <div className="mx-auto max-w-[1146px] px-4 sm:px-6">
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-8 pb-8 border-b border-black/[0.08]">
+      {/* Quiet Dark Editorial Footer (Privacy Policy & Terms strictly here only) */}
+      <footer className="border-t border-white/[0.08] bg-[#0B0B0E] py-14">
+        <div className="mx-auto max-w-[1200px] px-4 sm:px-6">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-10 pb-10 border-b border-white/[0.08]">
             <div className="md:col-span-5">
               <Link
                 href="/"
-                className="font-display text-[20px] font-semibold tracking-[-0.025em] text-black"
+                className="site-display text-[28px] font-bold tracking-[0.02em] text-[#F5F5F4]"
               >
                 {tenant.name}
               </Link>
-              <p className="mt-2.5 text-[14px] leading-[1.55] text-[#262626] max-w-[42ch]">
-                {tenant.websiteHeroSubtitle}
+              <p className="mt-3 text-[14px] leading-[1.6] text-[#A3A3AA] max-w-[40ch]">
+                Strength floor, Cardio &amp; CrossFit turf, and open-roof Yoga &amp; Zumba led by
+                certified coaches.
               </p>
-              <p className="mt-3 text-[12px] text-[#737373]">
+              <p className="mt-3 text-[12px] text-[#8C8C94]">
                 {tenant.domain} · GSTIN{' '}
-                <span className="font-mono text-[#24292F]">{tenant.gstNumber}</span>
+                <span className="font-mono text-[#D4D4D8] tabular-nums">{tenant.gstNumber}</span>
               </p>
             </div>
 
             <div className="md:col-span-4">
-              <p className="text-[13px] font-semibold text-black">Explore {tenant.name}</p>
-              <ul className="mt-3 grid grid-cols-2 gap-y-2 gap-x-4 text-[13px] text-[#24292F]">
+              <p className="text-[13px] font-semibold text-[#F5F5F4]">Pages</p>
+              <ul className="mt-3.5 grid grid-cols-2 gap-y-2.5 gap-x-4 text-[13px] text-[#A3A3AA]">
                 <li>
-                  <Link href="/" className="hover:text-black hover:underline underline-offset-4">
+                  <Link href="/" className="hover:text-[#F5B800] transition-colors">
                     Home
                   </Link>
                 </li>
                 <li>
-                  <Link
-                    href="/programs"
-                    className="hover:text-black hover:underline underline-offset-4"
-                  >
-                    Programs &amp; Schedule
+                  <Link href="/about" className="hover:text-[#F5B800] transition-colors">
+                    About
                   </Link>
                 </li>
                 <li>
-                  <Link
-                    href="/plans"
-                    className="hover:text-black hover:underline underline-offset-4"
-                  >
-                    Membership Plans
+                  <Link href="/membership" className="hover:text-[#F5B800] transition-colors">
+                    Membership
                   </Link>
                 </li>
                 <li>
-                  <Link
-                    href="/trainers"
-                    className="hover:text-black hover:underline underline-offset-4"
-                  >
-                    Trainers &amp; Care
+                  <Link href="/gallery" className="hover:text-[#F5B800] transition-colors">
+                    Gallery
                   </Link>
                 </li>
                 <li>
-                  <Link
-                    href="/calculators"
-                    className="hover:text-black hover:underline underline-offset-4"
-                  >
-                    Fitness Calculators
+                  <Link href="/trainers" className="hover:text-[#F5B800] transition-colors">
+                    Trainers
                   </Link>
                 </li>
                 <li>
-                  <Link
-                    href="/locations"
-                    className="hover:text-black hover:underline underline-offset-4"
-                  >
-                    Studios &amp; Trial
+                  <Link href="/contact" className="hover:text-[#F5B800] transition-colors">
+                    Contact
+                  </Link>
+                </li>
+                <li>
+                  <Link href="/calculators" className="hover:text-[#F5B800] transition-colors">
+                    Calculators
                   </Link>
                 </li>
               </ul>
             </div>
 
             <div className="md:col-span-3">
-              <p className="text-[13px] font-semibold text-black">Members</p>
-              <ul className="mt-3 space-y-2 text-[13px] text-[#24292F]">
+              <p className="text-[13px] font-semibold text-[#F5F5F4]">Member Access</p>
+              <ul className="mt-3.5 space-y-2.5 text-[13px] text-[#A3A3AA]">
                 <li>
                   <Link
                     href="/portal"
-                    className="font-medium text-[#0550AE] hover:underline underline-offset-4"
+                    className="font-medium text-[#F5B800] hover:text-[#FFD447] transition-colors"
                   >
                     Member Portal &amp; QR Pass
                   </Link>
                 </li>
                 <li>
-                  <Link
-                    href="/locations#trial"
-                    className="hover:text-black hover:underline underline-offset-4"
-                  >
-                    Book a Free Studio Trial
+                  <Link href="/contact#trial" className="hover:text-[#F5B800] transition-colors">
+                    Book a Free Trial
                   </Link>
                 </li>
                 <li>
-                  <Link
-                    href="/calculators"
-                    className="hover:text-black hover:underline underline-offset-4"
-                  >
-                    BMI, Calorie &amp; 1RM Tools
+                  <Link href="/portal?mode=admin" className="hover:text-[#F5B800] transition-colors">
+                    Staff Login
                   </Link>
                 </li>
               </ul>
             </div>
           </div>
 
-          <div className="pt-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-[12px] text-[#737373]">
+          <div className="pt-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-[12px] text-[#8C8C94]">
             <p>
               © {new Date().getFullYear()} {tenant.name}. All rights reserved.
             </p>
             <div className="flex items-center gap-4">
-              <Link href="/locations#trial" className="hover:text-black">
-                Contact &amp; Support
+              <Link href="/privacy-policy" className="hover:text-[#F5B800] transition-colors">
+                Privacy Policy
               </Link>
               <span aria-hidden="true">·</span>
-              <Link href="/portal?mode=admin" className="hover:text-black">
-                Staff &amp; Super Admin
+              <Link
+                href="/terms-and-conditions"
+                className="hover:text-[#F5B800] transition-colors"
+              >
+                Terms &amp; Conditions
               </Link>
             </div>
           </div>
