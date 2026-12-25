@@ -6,6 +6,8 @@ import {
   ArrowRight,
   Camera,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   LogOut,
   MapPin,
   QrCode,
@@ -81,6 +83,8 @@ export function PortalOverviewView({
   const totalCollected = invoices.reduce((sum, i) => sum + i.paidInr, 0);
   const totalDue = invoices.reduce((sum, i) => sum + i.balanceDueInr, 0);
   const dueInvoicesCount = invoices.filter((i) => i.balanceDueInr > 0).length;
+  const [recentPtPage, setRecentPtPage] = useState(1);
+  const RECENT_PT_PAGE_SIZE = 5;
   const upcomingSessions = ptSessions.filter((s) => s.status === 'Scheduled');
   const activeBranchObj =
     activeBranchId !== 'all' ? branches.find((b) => b.id === activeBranchId) : undefined;
@@ -130,6 +134,18 @@ export function PortalOverviewView({
   if (role === 'trainer') {
     const ptQueue = ptSessions.filter((s) => s.sessionType === 'PT' && s.status === 'Scheduled');
     const completedPt = ptSessions.filter((s) => s.sessionType === 'PT' && s.status === 'Completed');
+    const trainerPtSessions = [...ptSessions]
+      .filter((s) => s.sessionType === 'PT')
+      .sort((a, b) => {
+        const byDate = String(b.scheduledDate ?? '').localeCompare(String(a.scheduledDate ?? ''));
+        return byDate !== 0 ? byDate : b.id - a.id;
+      });
+    const totalRecentPtPages = Math.max(1, Math.ceil(trainerPtSessions.length / RECENT_PT_PAGE_SIZE));
+    const safeRecentPtPage = Math.min(Math.max(1, recentPtPage), totalRecentPtPages);
+    const recentPtSlice = trainerPtSessions.slice(
+      (safeRecentPtPage - 1) * RECENT_PT_PAGE_SIZE,
+      safeRecentPtPage * RECENT_PT_PAGE_SIZE,
+    );
     const pendingReviews = assessments.filter(
       (a) =>
         members.some((m) => m.id === a.memberId) &&
@@ -213,14 +229,12 @@ export function PortalOverviewView({
                 Log session
               </button>
             </div>
-            {ptSessions.filter((s) => s.sessionType === 'PT').length === 0 ? (
+            {trainerPtSessions.length === 0 ? (
               <p className="text-[13px] text-[#737373] py-4">No PT sessions logged yet.</p>
             ) : (
-              <div className="divide-y divide-black/[0.06]">
-                {ptSessions
-                  .filter((s) => s.sessionType === 'PT')
-                  .slice(0, 6)
-                  .map((s) => (
+              <>
+                <div className="max-h-[300px] overflow-y-auto pr-1 divide-y divide-black/[0.06]">
+                  {recentPtSlice.map((s) => (
                     <div key={s.id} className="py-3 flex items-center justify-between gap-3">
                       <div className="min-w-0">
                         <p className="text-[14px] font-medium text-black truncate">{s.memberName}</p>
@@ -241,7 +255,44 @@ export function PortalOverviewView({
                       </span>
                     </div>
                   ))}
-              </div>
+                </div>
+                {trainerPtSessions.length > RECENT_PT_PAGE_SIZE && (
+                  <div className="mt-3 pt-3 border-t border-black/[0.06] flex items-center justify-between gap-2 text-[12px] tabular-nums">
+                    <span className="text-[#737373]">
+                      Showing {(safeRecentPtPage - 1) * RECENT_PT_PAGE_SIZE + 1}–
+                      {Math.min(safeRecentPtPage * RECENT_PT_PAGE_SIZE, trainerPtSessions.length)} of{' '}
+                      {trainerPtSessions.length}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={safeRecentPtPage <= 1}
+                        onClick={() => setRecentPtPage((p) => Math.max(1, p - 1))}
+                        aria-label="Previous recent PT sessions page"
+                        className="mainline-btn-outline inline-flex h-7 items-center gap-1 rounded-[8px] px-2 text-[12px] font-medium disabled:opacity-45"
+                      >
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                        Prev
+                      </button>
+                      <span className="px-1.5 text-[#24292F] font-medium">
+                        {safeRecentPtPage}/{totalRecentPtPages}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={safeRecentPtPage >= totalRecentPtPages}
+                        onClick={() =>
+                          setRecentPtPage((p) => Math.min(totalRecentPtPages, p + 1))
+                        }
+                        aria-label="Next recent PT sessions page"
+                        className="mainline-btn-outline inline-flex h-7 items-center gap-1 rounded-[8px] px-2 text-[12px] font-medium disabled:opacity-45"
+                      >
+                        Next
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </section>
 

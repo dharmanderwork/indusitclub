@@ -7,8 +7,8 @@ import {
   FileText,
   Plus,
   Printer,
-  QrCode,
   Search,
+  User,
   X,
 } from 'lucide-react';
 import type {
@@ -362,8 +362,8 @@ export function PortalMembersView({
         <div>
           <p className="text-[12px] text-[#737373]">
             {canViewLeads
-              ? 'Member directory, QR IDs, membership freeze & website trial leads'
-              : 'Branch member directory, digital QR IDs & assessment onboarding'}
+              ? 'Member directory, membership freeze & website trial leads'
+              : 'Branch member directory & assessment onboarding'}
           </p>
           <h1 className="font-display text-[24px] sm:text-[28px] font-semibold tracking-[-0.025em] text-black">
             {canViewLeads ? 'Members & leads' : 'Members directory'}
@@ -610,8 +610,8 @@ export function PortalMembersView({
                         onClick={() => setSelectedMemberId(member.id)}
                         className="mainline-btn-outline inline-flex h-9 items-center gap-1.5 rounded-[10px] px-3 text-[12px] font-medium whitespace-nowrap"
                       >
-                        <QrCode className="h-3.5 w-3.5" />
-                        Profile &amp; QR
+                        <User className="h-3.5 w-3.5" />
+                        View profile
                       </button>
                     </td>
                   </tr>

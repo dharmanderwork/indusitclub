@@ -13,7 +13,6 @@ import {
   EyeOff,
   KeyRound,
   Plus,
-  QrCode,
   Snowflake,
   UserCheck,
 } from 'lucide-react';
@@ -38,7 +37,6 @@ import {
   resolveBodyStatsDisplay,
   ROLE_META,
 } from '@/lib/gym-rules';
-import { QrPass } from './QrPass';
 import { AttendanceCalendarView } from './AttendanceCalendarView';
 
 interface PortalMemberProfilePageProps {
@@ -350,8 +348,8 @@ export function PortalMemberProfilePage({
     }
   }
 
-  const tabs: Array<{ id: ProfileTab; label: string; icon: typeof QrCode }> = [
-    { id: 'pass', label: 'Pass & Details', icon: QrCode },
+  const tabs: Array<{ id: ProfileTab; label: string; icon: typeof UserCheck }> = [
+    { id: 'pass', label: 'Profile & Details', icon: UserCheck },
     { id: 'calendar', label: 'Attendance Calendar', icon: CalendarDays },
   ];
   if (isPtClient || canEditMember) {
@@ -475,28 +473,13 @@ export function PortalMemberProfilePage({
         })}
       </div>
 
-      {/* Tab 1: Pass & Member Details */}
+      {/* Tab 1: Member Profile & Membership Details (QR code is trainee-only in My Pass) */}
       {activeTab === 'pass' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <section className="lg:col-span-5 liquid-glass-card rounded-[18px] p-6 flex flex-col items-center justify-center text-center space-y-3">
-            <p className="text-[12px] font-medium text-[#737373]">Digital Membership Pass</p>
-            <div className={isPendingApproval ? 'opacity-45 pointer-events-none select-none' : ''}>
-              <QrPass value={member.qrToken} label={member.fullName} />
-            </div>
-            <div className="space-y-0.5">
-              <p className="font-mono text-[12px] text-[#24292F]">{member.qrToken}</p>
-              <p className="text-[12px] text-[#737373]">
-                {isPendingApproval
-                  ? 'QR pass activates after onboarding approval'
-                  : 'Scan at any club branch desk for check-in'}
-              </p>
-            </div>
-          </section>
-
-          <div className="lg:col-span-7 space-y-4">
+          <div className={canFreezeOrRenew && !isPendingApproval ? 'lg:col-span-8 space-y-4' : 'lg:col-span-12 space-y-4'}>
             <section className="liquid-glass-card rounded-[18px] p-5 sm:p-6 space-y-4">
               <h2 className="font-display text-[17px] font-semibold text-black">
-                Pass &amp; profile details
+                Profile &amp; membership details
               </h2>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 text-[13px] tabular-nums">
                 <div>
@@ -591,15 +574,16 @@ export function PortalMemberProfilePage({
                 </p>
               )}
             </section>
+          </div>
 
-            {/* Freeze / Renew (hidden when Pending Approval) */}
-            {canFreezeOrRenew && !isPendingApproval && (
-              <section className="liquid-glass-card rounded-[18px] p-5 space-y-3">
+          {/* Freeze / Renew (hidden when Pending Approval) */}
+          {canFreezeOrRenew && !isPendingApproval && (
+            <section className="lg:col-span-4 liquid-glass-card rounded-[18px] p-5 space-y-3 h-fit">
                 <div className="flex items-center gap-2 text-[14px] font-semibold text-black">
                   <Snowflake className="h-4 w-4 text-[#2667FF]" />
                   <span>Freeze or extend membership</span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-1 gap-2.5">
                   <input
                     type="number"
                     min={1}
@@ -615,7 +599,7 @@ export function PortalMemberProfilePage({
                     value={freezeReason}
                     onChange={(e) => setFreezeReason(e.target.value)}
                     placeholder="Reason (travel, injury...)"
-                    className="sm:col-span-2 mainline-input"
+                    className="sm:col-span-2 lg:col-span-1 mainline-input"
                   />
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -660,7 +644,6 @@ export function PortalMemberProfilePage({
                 {freezeErr && <p className="text-[12px] font-medium text-[#DC2626]">{freezeErr}</p>}
               </section>
             )}
-          </div>
         </div>
       )}
 

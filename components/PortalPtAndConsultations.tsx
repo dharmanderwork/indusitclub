@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { Calendar, CheckCircle2, Clock, MapPin, Plus, XCircle } from 'lucide-react';
+import { Calendar, CalendarDays, CheckCircle2, Clock, MapPin, Plus, Search, Users, XCircle } from 'lucide-react';
 import type {
   BranchRecord,
   MemberRecord,
@@ -10,7 +10,7 @@ import type {
   PtSessionRecord,
   TrainerRecord,
 } from '@/lib/types';
-import { formatInr, hasBookingConflict, toIstDateKey } from '@/lib/gym-rules';
+import { formatInr, getOngoingPtPurchase, hasBookingConflict, toIstDateKey } from '@/lib/gym-rules';
 import { PtSessionCalendar } from './PtSessionCalendar';
 
 interface PtConsultProps {
@@ -133,16 +133,15 @@ export function PortalPtAndConsultationsView({
   );
 
   const bookableMembers = useMemo(() => {
-    if (isTrainerView && !isConsult && coachProfile) {
-      const assignedIds = new Set(
-        members.filter((m) => m.assignedTrainerId === coachProfile.id).map((m) => m.id),
-      );
-      for (const p of ptPurchases) {
-        if (p.trainerId === coachProfile.id && p.status !== 'Cancelled' && p.status !== 'Expired') {
-          assignedIds.add(p.memberId);
-        }
+    if (!isConsult) {
+      const ptPool = members.filter((m) => Boolean(getOngoingPtPurchase(m.id, ptPurchases)));
+      if (isTrainerView && coachProfile) {
+        return ptPool.filter((m) => {
+          const ongoing = getOngoingPtPurchase(m.id, ptPurchases);
+          return ongoing ? ongoing.trainerId === coachProfile.id : false;
+        });
       }
-      return members.filter((m) => assignedIds.has(m.id));
+      return ptPool;
     }
     return members;
   }, [isTrainerView, isConsult, coachProfile, members, ptPurchases]);
@@ -176,6 +175,31 @@ export function PortalPtAndConsultationsView({
   const [bookingError, setBookingError] = useState('');
   const [bookingSuccess, setBookingSuccess] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [ptTab, setPtTab] = useState<'sessions' | 'clients'>('sessions');
+  const [clientSearch, setClientSearch] = useState('');
+
+  const activePtPurchases = useMemo(() => {
+    const base = isTrainerView && !isConsult && coachProfile
+      ? ptPurchases.filter((p) => p.trainerId === coachProfile.id && p.status !== 'Cancelled')
+      : ptPurchases.filter((p) => p.status !== 'Cancelled');
+    const q = clientSearch.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter(
+      (p) =>
+        p.memberName.toLowerCase().includes(q) ||
+        p.packageName.toLowerCase().includes(q) ||
+        p.trainerName.toLowerCase().includes(q),
+    );
+  }, [ptPurchases, isTrainerView, isConsult, coachProfile, clientSearch]);
+
+  const totalPtClientCount = useMemo(
+    () =>
+      (isTrainerView && !isConsult && coachProfile
+        ? ptPurchases.filter((p) => p.trainerId === coachProfile.id && p.status !== 'Cancelled')
+        : ptPurchases.filter((p) => p.status !== 'Cancelled')
+      ).length,
+    [ptPurchases, isTrainerView, isConsult, coachProfile],
+  );
 
   const effectiveMemberId =
     isMemberView && currentMember
@@ -336,9 +360,9 @@ export function PortalPtAndConsultationsView({
                 </p>
               </div>
               <div>
-                <p className="text-[11px] text-white/75">Assigned clients</p>
+                <p className="text-[11px] text-white/75">Active PT clients</p>
                 <p className="font-display text-[22px] font-semibold text-white">
-                  {coachProfile.assignedMembersCount}
+                  {totalPtClientCount}
                 </p>
               </div>
             </div>
@@ -346,58 +370,144 @@ export function PortalPtAndConsultationsView({
         </section>
       )}
 
-      {/* Active PT Balances (PT view only) */}
+      {/* PT Portal Tab Switch: Sessions & Calendar vs PT Clients */}
       {!isConsult && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {ptPurchases.map((pur) => (
-            <div key={pur.id} className="liquid-glass-card rounded-[16px] p-5">
-              <div className="flex items-center justify-between text-[12px] text-[#737373]">
-                <span>{pur.trainerName}</span>
-                <span className="tabular-nums">Valid till {pur.validUntil}</span>
-              </div>
-              <h2 className="font-display mt-1.5 text-[18px] font-semibold text-black">
-                {pur.memberName}
-              </h2>
-              <p className="text-[13px] text-[#24292F]">{pur.packageName}</p>
-              <div className="mt-4 flex items-baseline justify-between">
-                <span className="font-display text-[26px] font-semibold text-[#2667FF] tabular-nums">
-                  {pur.remainingSessions}
-                </span>
-                <span className="text-[12px] text-[#737373] tabular-nums">
-                  of {pur.totalSessions} sessions remaining
-                </span>
-              </div>
-              <div className="mt-2 h-1.5 w-full rounded-full bg-[#E5E5E5] overflow-hidden">
-                <div
-                  className="h-full rounded-full bg-[#2667FF]"
-                  style={{
-                    width: `${Math.round(
-                      (pur.remainingSessions / Math.max(1, pur.totalSessions)) * 100,
-                    )}%`,
-                  }}
-                />
-              </div>
-            </div>
-          ))}
-
-          {ptPackages.slice(0, Math.max(1, 3 - ptPurchases.length)).map((pkg) => (
-            <div key={`pkg-${pkg.id}`} className="liquid-glass-card rounded-[16px] p-5 bg-[#FAFAFA]/80">
-              <p className="text-[12px] text-[#0550AE] font-medium">Available PT package</p>
-              <h2 className="font-display mt-1 text-[17px] font-semibold text-black">{pkg.name}</h2>
-              <p className="mt-1 text-[13px] text-[#737373] tabular-nums">
-                {pkg.sessionsCount} sessions · {pkg.validityDays} days · {pkg.trainerName}
-              </p>
-              {showPricing && (
-                <p className="font-display mt-4 text-[20px] font-semibold text-black tabular-nums">
-                  {formatInr(pkg.priceInr)}{' '}
-                  <span className="text-[12px] font-normal text-[#737373]">+ GST</span>
-                </p>
-              )}
-            </div>
-          ))}
+        <div className="flex flex-wrap items-center gap-1 rounded-[12px] border border-black/[0.08] bg-[#FAFAFA] p-1 w-fit">
+          <button
+            type="button"
+            onClick={() => setPtTab('sessions')}
+            className={`inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-2 text-[13px] font-medium transition-colors whitespace-nowrap ${
+              ptTab === 'sessions'
+                ? 'bg-white text-black shadow-xs border border-black/[0.06]'
+                : 'text-[#525252] hover:text-black'
+            }`}
+          >
+            <CalendarDays className="h-3.5 w-3.5" />
+            <span>Sessions &amp; Calendar</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setPtTab('clients')}
+            className={`inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-2 text-[13px] font-medium transition-colors whitespace-nowrap ${
+              ptTab === 'clients'
+                ? 'bg-white text-black shadow-xs border border-black/[0.06]'
+                : 'text-[#525252] hover:text-black'
+            }`}
+          >
+            <Users className="h-3.5 w-3.5" />
+            <span>PT Clients ({totalPtClientCount})</span>
+          </button>
         </div>
       )}
 
+      {/* PT Clients Tab Content */}
+      {!isConsult && ptTab === 'clients' && (
+        <section className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-[18px] font-semibold tracking-[-0.02em] text-black">
+                {isTrainerView ? 'My PT clients' : 'Active PT clients'}
+              </h2>
+              <p className="text-[12px] text-[#737373]">
+                {isTrainerView
+                  ? 'All active personal training packages assigned to you.'
+                  : 'All active personal training client packages in view.'}
+              </p>
+            </div>
+            {totalPtClientCount > 0 && (
+              <div className="flex w-full sm:w-64 items-center gap-2 h-9 rounded-[10px] border border-black/15 bg-white px-3 focus-within:border-[#2667FF]">
+                <Search className="h-4 w-4 shrink-0 text-[#737373]" />
+                <input
+                  type="search"
+                  value={clientSearch}
+                  onChange={(e) => setClientSearch(e.target.value)}
+                  placeholder="Search PT clients..."
+                  aria-label="Search PT clients"
+                  className="w-full bg-transparent text-[13px] text-black placeholder:text-[#737373] focus:outline-none"
+                />
+              </div>
+            )}
+          </div>
+
+          {activePtPurchases.length === 0 ? (
+            <div className="liquid-glass-card rounded-[16px] p-8 text-center">
+              <Users className="h-6 w-6 text-[#A1A1A1] mx-auto mb-2" />
+              <p className="text-[14px] font-medium text-black">
+                {totalPtClientCount === 0
+                  ? isTrainerView
+                    ? 'No PT clients assigned yet'
+                    : 'No active PT clients in this branch'
+                  : 'No PT clients match your search'}
+              </p>
+              <p className="text-[12px] text-[#737373] mt-1">
+                {totalPtClientCount === 0
+                  ? 'Assign a PT package to a member to see them listed here.'
+                  : 'Try clearing the search filter.'}
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {activePtPurchases.map((pur) => (
+                <div key={pur.id} className="liquid-glass-card rounded-[16px] p-5">
+                  <div className="flex items-center justify-between text-[12px] text-[#737373]">
+                    <span>{pur.trainerName}</span>
+                    <span className="tabular-nums">Valid till {pur.validUntil}</span>
+                  </div>
+                  <h3 className="font-display mt-1.5 text-[18px] font-semibold text-black">
+                    {pur.memberName}
+                  </h3>
+                  <p className="text-[13px] text-[#24292F]">{pur.packageName}</p>
+                  <div className="mt-4 flex items-baseline justify-between">
+                    <span className="font-display text-[26px] font-semibold text-[#2667FF] tabular-nums">
+                      {pur.remainingSessions}
+                    </span>
+                    <span className="text-[12px] text-[#737373] tabular-nums">
+                      of {pur.totalSessions} sessions remaining
+                    </span>
+                  </div>
+                  <div className="mt-2 h-1.5 w-full rounded-full bg-[#E5E5E5] overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-[#2667FF]"
+                      style={{
+                        width: `${Math.round(
+                          (pur.remainingSessions / Math.max(1, pur.totalSessions)) * 100,
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {!isTrainerView && ptPackages.length > 0 && (
+            <div className="pt-2 space-y-3">
+              <h3 className="font-display text-[15px] font-semibold text-black">
+                Available PT packages
+              </h3>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                {ptPackages.map((pkg) => (
+                  <div key={`pkg-${pkg.id}`} className="liquid-glass-card rounded-[16px] p-5 bg-[#FAFAFA]/80">
+                    <p className="text-[12px] text-[#0550AE] font-medium">Available PT package</p>
+                    <h4 className="font-display mt-1 text-[17px] font-semibold text-black">{pkg.name}</h4>
+                    <p className="mt-1 text-[13px] text-[#737373] tabular-nums">
+                      {pkg.sessionsCount} sessions · {pkg.validityDays} days · {pkg.trainerName}
+                    </p>
+                    {showPricing && (
+                      <p className="font-display mt-4 text-[20px] font-semibold text-black tabular-nums">
+                        {formatInr(pkg.priceInr)}{' '}
+                        <span className="text-[12px] font-normal text-[#737373]">+ GST</span>
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {(isConsult || ptTab === 'sessions') && (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Schedule Form (Staff only — Members view PT session logs read-only) */}
         {isMemberView ? (
@@ -659,6 +769,7 @@ export function PortalPtAndConsultationsView({
               branches={branches}
               title="PT session calendar"
               compact
+              detailMode="drawer"
             />
           ) : (
             <>
@@ -763,8 +874,10 @@ export function PortalPtAndConsultationsView({
           )}
         </section>
       </div>
+      )}
 
       {/* Staff Roster Performance */}
+      {(isConsult || (!isTrainerView && ptTab === 'sessions')) && (
       <section className="mainline-surface rounded-[16px] p-5 sm:p-6">
         <h2 className="font-display text-[18px] font-semibold tracking-[-0.025em] text-black mb-3">
           {isMemberView
@@ -811,6 +924,7 @@ export function PortalPtAndConsultationsView({
           ))}
         </div>
       </section>
+      )}
     </div>
   );
 }
